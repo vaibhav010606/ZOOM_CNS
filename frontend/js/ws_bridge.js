@@ -1,0 +1,290 @@
+/**
+ * WebSocket Bridge Client
+ * Communicates with the local Python Media Agent daemon running on ws://127.0.0.1:8765.
+ */
+
+class WebSocketBridgeClient {
+  constructor(url = null) {
+    if (!url) {
+      let host = "127.0.0.1";
+      let port = "8765";
+      let scheme = "ws";
+      try {
+        if (typeof window !== "undefined" && window.location) {
+          if (window.location.protocol === "https:") {
+            scheme = "wss";
+          }
+          if (window.location.hostname && window.location.hostname !== "localhost") {
+            host = window.location.hostname;
+          }
+          if (window.location.search) {
+            const params = new URLSearchParams(window.location.search);
+            port = params.get("ws_port") || params.get("port") || port;
+            host = params.get("ws_host") || params.get("host") || host;
+            if (params.get("scheme")) {
+              scheme = params.get("scheme");
+            }
+          }
+        }
+      } catch (e) {
+        // Fallback to default
+      }
+      this.url = `${scheme}://${host}:${port}`;
+    } else {
+      this.url = url;
+    }
+    this.ws = null;
+    this.isAuthenticated = false;
+    try {
+      this.bridgeToken = (typeof localStorage !== "undefined" && localStorage.getItem("cns_bridge_token")) || "dev_token_123";
+    } catch (e) {
+      this.bridgeToken = "dev_token_123";
+    }
+    this.listeners = new Map();
+    this.pendingRequests = new Map(); // action -> { resolve, reject }
+    this.reconnectTimer = null;
+    this.reconnectIntervalMs = 2500;
+  }
+
+  /**
+   * Register an event listener for bridge events.
+   * @param {string} event - Event name (e.g. 'local_video_frame', 'remote_video_frame', 'chat_message')
+   * @param {Function} callback - Event handler
+   */
+  on(event, callback) {
+    if (!this.listeners.has(event)) {
+      this.listeners.set(event, []);
+    }
+    this.listeners.get(event).push(callback);
+  }
+
+  /**
+   * Emit an event internally to registered listeners.
+   */
+  emit(event, ...args) {
+    const handlers = this.listeners.get(event);
+    if (handlers) {
+      handlers.forEach((fn) => {
+        try {
+          fn(...args);
+        } catch (err) {
+          console.error(`[WSBridge] Error in '${event}' listener:`, err);
+        }
+      });
+    }
+  }
+
+  /**
+   * Connect to the local WebSocket server.
+   * @param {string} token - Optional authentication token
+   */
+  connect(token = null) {
+    if (token) {
+      this.bridgeToken = token;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem("cns_bridge_token", token);
+        }
+      } catch (e) {}
+    }
+
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    console.log(`[WSBridge] Connecting to ${this.url}...`);
+    this.emit("status_change", { status: "connecting", message: "Connecting to agent..." });
+
+    try {
+      this.ws = new WebSocket(this.url);
+    } catch (e) {
+      console.warn("[WSBridge] Failed to construct WebSocket:", e);
+      this._scheduleReconnect();
+      return;
+    }
+
+    this.ws.onopen = () => {
+      console.log("[WSBridge] Socket opened. Performing token authentication...");
+      // Send auth handshake
+      this.ws.send(JSON.stringify({
+        action: "auth",
+        token: this.bridgeToken || ""
+      }));
+    };
+
+    this.ws.onmessage = (event) => {
+      this._handleMessage(event.data);
+    };
+
+    this.ws.onerror = (err) => {
+      console.warn("[WSBridge] Socket error:", err);
+    };
+
+    this.ws.onclose = (event) => {
+      console.log(`[WSBridge] Socket closed (code=${event.code}, reason=${event.reason})`);
+      this.isAuthenticated = false;
+      this.emit("status_change", {
+        status: "disconnected",
+        message: event.code === 1008 ? "Bridge Auth Rejected (Invalid Token)" : "Bridge Disconnected"
+      });
+      this._scheduleReconnect();
+    };
+  }
+
+  _scheduleReconnect() {
+    if (this.reconnectTimer) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, this.reconnectIntervalMs);
+  }
+
+  _handleMessage(raw) {
+    let msg;
+    try {
+      msg = JSON.parse(raw);
+    } catch (e) {
+      console.error("[WSBridge] Received unparseable JSON:", raw);
+      return;
+    }
+
+    const type = msg.type;
+
+    // 1. Auth Handshake Responses
+    if (type === "auth_ok") {
+      this.isAuthenticated = true;
+      console.log("[WSBridge] Authenticated successfully with local agent.");
+      this.emit("status_change", { status: "connected", message: "Bridge Connected" });
+      this.emit("authenticated", msg);
+      return;
+    }
+
+    if (type === "auth_error") {
+      this.isAuthenticated = false;
+      this.emit("status_change", { status: "auth_error", message: msg.message || "Auth Failed" });
+      return;
+    }
+
+    // 2. Correlated Action Responses
+    if (type === "action_response") {
+      const action = msg.action;
+      if (this.pendingRequests.has(action)) {
+        const { resolve } = this.pendingRequests.get(action);
+        this.pendingRequests.delete(action);
+        resolve(msg);
+      }
+      this.emit("action_response", msg);
+      return;
+    }
+
+    // 3. Media Streams
+    if (type === "local_video_frame") {
+      this.emit("local_video_frame", msg.frame_data);
+      return;
+    }
+
+    if (type === "remote_video_frame") {
+      this.emit("remote_video_frame", {
+        senderId: msg.sender_id,
+        streamType: msg.stream_type,
+        frameData: msg.frame_data,
+      });
+      return;
+    }
+
+    // 4. Server Broadcast Events
+    if (type === "chat_message") {
+      this.emit("chat_message", msg.payload);
+      return;
+    }
+
+    if (type === "participant_joined") {
+      this.emit("participant_joined", msg.payload);
+      return;
+    }
+
+    if (type === "participant_left") {
+      this.emit("participant_left", msg.payload);
+      return;
+    }
+
+    if (type === "room_state") {
+      this.emit("room_state", msg.payload);
+      return;
+    }
+
+    if (type === "peer_mute_state") {
+      this.emit("peer_mute_state", msg.payload);
+      return;
+    }
+
+    if (type === "stats_update") {
+      this.emit("stats_update", msg.stats);
+      return;
+    }
+
+    if (type === "mute_state_updated") {
+      this.emit("mute_state_updated", msg);
+      return;
+    }
+
+    if (type === "kicked") {
+      this.emit("kicked", msg.message);
+      return;
+    }
+
+    if (type === "room_ended") {
+      this.emit("room_ended", msg.message);
+      return;
+    }
+
+    // General fallback
+    this.emit(type, msg);
+  }
+
+  /**
+   * Dispatch an action to the local media agent and return a Promise for the response.
+   * @param {string} action - Action name (e.g. 'login', 'create_room', 'join_room')
+   * @param {Object} data - Parameters payload
+   * @returns {Promise<Object>}
+   */
+  sendAction(action, data = {}) {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+        return reject(new Error("WebSocket is not connected to local media agent."));
+      }
+
+      this.pendingRequests.set(action, { resolve, reject });
+
+      const payload = {
+        action: action,
+        ...data,
+      };
+
+      this.ws.send(JSON.stringify(payload));
+
+      // 6 second timeout guard
+      setTimeout(() => {
+        if (this.pendingRequests.has(action)) {
+          this.pendingRequests.delete(action);
+          reject(new Error(`Timed out waiting for response to '${action}'`));
+        }
+      }, 6000);
+    });
+  }
+
+  /**
+   * Send screen share Base64 JPEG frame without awaiting correlated response.
+   */
+  sendScreenFrame(base64Data) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({
+        action: "send_screen_frame",
+        frame_data: base64Data,
+      }));
+    }
+  }
+}
+
+// Global instance export
+window.bridgeClient = new WebSocketBridgeClient();

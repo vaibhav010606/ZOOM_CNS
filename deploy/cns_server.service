@@ -1,0 +1,25 @@
+[Unit]
+Description=CNS Secure Video/Audio Conferencing Central Server
+After=network.target
+
+[Service]
+Type=simple
+User=cns
+Group=cns
+WorkingDirectory=/opt/cns_aat
+Environment="PYTHONPATH=/opt/cns_aat"
+ExecStart=/opt/cns_aat/venv/bin/python -u scripts/run_server.py --tcp-host 0.0.0.0 --tcp-port 8443 --udp-host 0.0.0.0 --udp-port 9000 --cert certificates/server.crt --key certificates/server.key --db sqlite:///database.db
+Restart=always
+RestartSec=5s
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+# Resource limits
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

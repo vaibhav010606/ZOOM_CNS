@@ -1,0 +1,20 @@
+# Core Security and Cryptography
+cryptography>=42.0.0
+argon2-cffi>=23.1.0
+
+# Real-Time Media and Signal Processing
+opencv-python>=4.8.0
+numpy>=1.26.0
+sounddevice>=0.4.6
+soundfile>=0.12.0
+Pillow>=10.0.0
+
+# Local IPC / WebSocket Bridge
+websockets>=12.0
+
+# Database & Utilities
+SQLAlchemy>=2.0.0
+python-dotenv>=1.0.0
+
+# Quality Assurance & Testing
+pytest>=8.0.0
