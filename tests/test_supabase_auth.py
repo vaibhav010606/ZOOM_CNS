@@ -68,3 +68,9 @@ def test_mock_token_manager_lifecycle():
     time.sleep(0.3)
     exp = tm.validate_token(tok)
     assert exp is None
+
+
+def test_to_email_accepts_username_and_email():
+    """Verify _to_email maps plain usernames to @cns.app and preserves full email addresses."""
+    assert supabase_auth._to_email("vaibhav") == "vaibhav@cns.app"
+    assert supabase_auth._to_email("  Vaibhav@Example.com ") == "vaibhav@example.com"

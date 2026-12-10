@@ -25,6 +25,8 @@ _EMAIL_DOMAIN = "cns.app"
 def _to_email(username: str) -> str:
     """Map username to email format expected by Supabase Auth."""
     clean = username.lower().strip()
+    if "@" in clean:
+        return clean
     return f"{clean}@{_EMAIL_DOMAIN}"
 
 

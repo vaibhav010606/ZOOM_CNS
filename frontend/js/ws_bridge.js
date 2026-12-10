@@ -58,7 +58,9 @@ class WebSocketBridgeClient {
     this.listeners = new Map();
     this.pendingRequests = new Map(); // action -> { resolve }
     this.reconnectTimer = null;
-    this.reconnectIntervalMs = 2500;
+    this.reconnectIntervalMs = 1000;
+    this.heartbeatTimer = null;
+    this.heartbeatIntervalMs = 25000;
   }
 
   /**
@@ -71,6 +73,13 @@ class WebSocketBridgeClient {
       this.listeners.set(event, []);
     }
     this.listeners.get(event).push(callback);
+  }
+
+  off(event, callback) {
+    const handlers = this.listeners.get(event);
+    if (handlers) {
+      this.listeners.set(event, handlers.filter((fn) => fn !== callback));
+    }
   }
 
   /**
@@ -138,12 +147,29 @@ class WebSocketBridgeClient {
     this.ws.onclose = (event) => {
       console.log(`[WSBridge] Socket closed (code=${event.code}, reason=${event.reason})`);
       this.isAuthenticated = false;
+      this._stopHeartbeat();
       this.emit("status_change", {
         status: "disconnected",
         message: event.code === 1008 ? "Bridge token rejected" : "Bridge offline"
       });
       this._scheduleReconnect();
     };
+  }
+
+  _startHeartbeat() {
+    this._stopHeartbeat();
+    this.heartbeatTimer = setInterval(() => {
+      if (this.isAuthenticated && this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ action: "gateway_ping" }));
+      }
+    }, this.heartbeatIntervalMs);
+  }
+
+  _stopHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
   }
 
   _scheduleReconnect() {
@@ -169,10 +195,17 @@ class WebSocketBridgeClient {
     if (type === "auth_ok") {
       this.isAuthenticated = true;
       this.gatewayMode = msg.mode || "local";
+      if (this.gatewayMode === "browser_gateway") {
+        this._startHeartbeat();
+      }
       const label = this.gatewayMode === "browser_gateway" ? "Cloud connected" : "Bridge connected";
       console.log(`[WSBridge] Authenticated successfully (${this.gatewayMode}).`);
       this.emit("status_change", { status: "connected", message: label });
       this.emit("authenticated", msg);
+      return;
+    }
+
+    if (type === "gateway_pong") {
       return;
     }
 
@@ -293,16 +326,40 @@ class WebSocketBridgeClient {
     this.emit(type, msg);
   }
 
+  _ensureConnected(timeoutMs = 4000) {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthenticated) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
+      const onAuth = () => {
+        clearTimeout(timer);
+        this.off("authenticated", onAuth);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.off("authenticated", onAuth);
+        reject(new Error("WebSocket is still connecting. Wait a moment and try again."));
+      }, timeoutMs);
+      this.on("authenticated", onAuth);
+      this.connect();
+    });
+  }
+
   /**
    * Dispatch an action to the local media agent and return a Promise for the response.
    * @param {string} action - Action name (e.g. 'login', 'create_room', 'join_room')
    * @param {Object} data - Parameters payload
    * @returns {Promise<Object>}
    */
-  sendAction(action, data = {}) {
+  async sendAction(action, data = {}) {
+    await this._ensureConnected();
     return new Promise((resolve, reject) => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        return reject(new Error("WebSocket is not connected to local media agent."));
+        return reject(new Error("WebSocket is not connected to media gateway."));
       }
 
       const request = { resolve: (result) => {

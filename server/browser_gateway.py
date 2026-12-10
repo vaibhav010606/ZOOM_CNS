@@ -134,6 +134,8 @@ class BrowserGatewayServer:
             self.ws_host,
             self.ws_port,
             max_size=10 * 1024 * 1024,
+            ping_interval=25,
+            ping_timeout=30,
         )
         logger.info(
             f"[+] Browser Gateway listening on ws://{self.ws_host}:{self.port} "
@@ -213,6 +215,10 @@ class BrowserGatewayServer:
 
                 action = msg.get("action")
                 if not action:
+                    continue
+
+                if action == "gateway_ping":
+                    await adapter._send_json({"type": "gateway_pong"})
                     continue
 
                 if not agent.tcp_client.is_connected and action in ("login", "register"):
