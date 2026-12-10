@@ -756,20 +756,28 @@ document.addEventListener("DOMContentLoaded", () => {
       const canvas = document.createElement("canvas");
       const ctx = canvas.getContext("2d");
 
+      const isCloudGateway = window.bridgeClient.gatewayMode === "browser_gateway";
+      const captureIntervalMs = isCloudGateway ? 125 : 100;
+      const jpegQuality = isCloudGateway ? 0.55 : 0.6;
+
       browserCamTimer = setInterval(() => {
         if (state.isVideoMuted) return;
         if (video.videoWidth === 0 || video.videoHeight === 0) return;
-        if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
-          canvas.width = video.videoWidth;
-          canvas.height = video.videoHeight;
+        const maxWidth = isCloudGateway ? 480 : video.videoWidth;
+        const scale = Math.min(1, maxWidth / video.videoWidth);
+        const targetW = Math.max(1, Math.round(video.videoWidth * scale));
+        const targetH = Math.max(1, Math.round(video.videoHeight * scale));
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
         }
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL("image/jpeg", 0.6);
+        const dataUrl = canvas.toDataURL("image/jpeg", jpegQuality);
         renderBase64ToCanvas(dataUrl, localCanvas);
         localAvatar.classList.add("hidden");
         localCanvas.classList.remove("hidden");
         window.bridgeClient.sendMediaEvent("send_camera_frame", { frame_data: dataUrl });
-      }, 100);
+      }, captureIntervalMs);
     } catch (err) {
       if (cameraRequest === currentRequest) {
         console.warn("[App] Using agent video:", err.message);

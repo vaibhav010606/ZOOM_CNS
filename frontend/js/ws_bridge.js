@@ -326,7 +326,7 @@ class WebSocketBridgeClient {
     this.emit(type, msg);
   }
 
-  _ensureConnected(timeoutMs = 4000) {
+  _ensureConnected(timeoutMs = 10000) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthenticated) {
       return Promise.resolve();
     }
@@ -372,15 +372,23 @@ class WebSocketBridgeClient {
           this.pendingRequests.delete(action);
         }
         reject(new Error(`Timed out waiting for response to '${action}'`));
-      }, 6000);
+      }, 10000);
       this.sendMediaEvent(action, data);
     });
   }
 
   sendMediaEvent(action, data = {}) {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ action, ...data }));
+    if (this.ws?.readyState !== WebSocket.OPEN) {
+      return;
     }
+    const buffered = this.ws.bufferedAmount || 0;
+    if ((action === "send_camera_frame" || action === "send_screen_frame") && buffered > 131072) {
+      return;
+    }
+    if (action === "send_audio_frame" && buffered > 262144) {
+      return;
+    }
+    this.ws.send(JSON.stringify({ action, ...data }));
   }
 
   /**

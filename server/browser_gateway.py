@@ -13,7 +13,7 @@ import logging
 import os
 import signal
 import sys
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional, Set, Tuple
 
 import websockets
 from websockets.asyncio.server import ServerConnection, serve
@@ -34,15 +34,34 @@ logger = logging.getLogger("browser_gateway")
 
 
 class WebSocketSessionBridge:
-    """Single-connection bridge adapter injected into a headless LocalMediaAgent."""
+    """Single-connection bridge adapter with bounded, coalesced media dispatch."""
+
+    MAX_AUDIO_BACKLOG_BYTES = 19200  # 200 ms @ 48 kHz mono int16
 
     def __init__(self, websocket: ServerConnection):
         self.websocket = websocket
+        self._control_queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=256)
+        self._pending_video: Dict[Tuple[int, int], bytes] = {}
+        self._pending_audio: Dict[int, bytearray] = {}
+        self._wakeup = asyncio.Event()
+        self._writer_task: Optional[asyncio.Task] = None
+        self._running = False
 
     async def start(self) -> None:
-        return None
+        self._running = True
+        if self._writer_task is None or self._writer_task.done():
+            self._writer_task = asyncio.create_task(self._writer_loop())
 
     async def stop(self) -> None:
+        self._running = False
+        self._wakeup.set()
+        if self._writer_task:
+            self._writer_task.cancel()
+            try:
+                await self._writer_task
+            except asyncio.CancelledError:
+                pass
+            self._writer_task = None
         if self.websocket.state is State.OPEN:
             try:
                 await self.websocket.close()
@@ -57,6 +76,47 @@ class WebSocketSessionBridge:
         except ConnectionClosed:
             pass
 
+    async def _writer_loop(self) -> None:
+        """Flushes control events first, then coalesced audio and latest video frames."""
+        try:
+            while self._running and self.websocket.state is State.OPEN:
+                await self._wakeup.wait()
+                self._wakeup.clear()
+
+                while not self._control_queue.empty():
+                    payload = self._control_queue.get_nowait()
+                    await self._send_json(payload)
+
+                if self._pending_audio:
+                    audio_batch = self._pending_audio
+                    self._pending_audio = {}
+                    for sender_id, pcm_buf in audio_batch.items():
+                        if not pcm_buf:
+                            continue
+                        b64 = base64.b64encode(bytes(pcm_buf)).decode("ascii")
+                        await self._send_json({
+                            "type": "remote_audio_frame",
+                            "sender_id": sender_id,
+                            "sample_rate": 48000,
+                            "audio_data": b64,
+                        })
+
+                if self._pending_video:
+                    video_batch = self._pending_video
+                    self._pending_video = {}
+                    for (sender_id, stream_type), jpeg_bytes in video_batch.items():
+                        if not jpeg_bytes:
+                            continue
+                        b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+                        await self._send_json({
+                            "type": "remote_video_frame",
+                            "sender_id": sender_id,
+                            "stream_type": stream_type,
+                            "frame_data": f"data:image/jpeg;base64,{b64}",
+                        })
+        except asyncio.CancelledError:
+            pass
+
     async def send_local_frame(self, jpeg_bytes: bytes) -> None:
         if not jpeg_bytes:
             return
@@ -67,32 +127,35 @@ class WebSocketSessionBridge:
         })
 
     async def send_remote_frame(self, sender_id: int, stream_type: int, jpeg_bytes: bytes) -> None:
-        if not jpeg_bytes:
+        if not jpeg_bytes or not self._running:
             return
-        b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-        await self._send_json({
-            "type": "remote_video_frame",
-            "sender_id": sender_id,
-            "stream_type": stream_type,
-            "frame_data": f"data:image/jpeg;base64,{b64}",
-        })
+        self._pending_video[(sender_id, stream_type)] = jpeg_bytes
+        self._wakeup.set()
 
     async def send_remote_audio(self, sender_id: int, pcm_bytes: bytes, sample_rate: int = 48000) -> None:
-        if not pcm_bytes:
+        if not pcm_bytes or not self._running:
             return
-        b64 = base64.b64encode(pcm_bytes).decode("ascii")
-        await self._send_json({
-            "type": "remote_audio_frame",
-            "sender_id": sender_id,
-            "sample_rate": sample_rate,
-            "audio_data": b64,
-        })
+        buf = self._pending_audio.setdefault(sender_id, bytearray())
+        buf.extend(pcm_bytes)
+        if len(buf) > self.MAX_AUDIO_BACKLOG_BYTES:
+            del buf[:len(buf) - self.MAX_AUDIO_BACKLOG_BYTES]
+        self._wakeup.set()
 
     async def send_event(self, event_type: str, data: Dict[str, Any]) -> None:
-        await self._send_json({
-            "type": event_type,
-            **data,
-        })
+        payload = {"type": event_type, **data}
+        if not self._running:
+            await self._send_json(payload)
+            return
+        if self._control_queue.full():
+            try:
+                self._control_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+        try:
+            self._control_queue.put_nowait(payload)
+            self._wakeup.set()
+        except asyncio.QueueFull:
+            pass
 
 
 class BrowserGatewayServer:
@@ -134,8 +197,8 @@ class BrowserGatewayServer:
             self.ws_host,
             self.ws_port,
             max_size=10 * 1024 * 1024,
-            ping_interval=25,
-            ping_timeout=30,
+            ping_interval=30,
+            ping_timeout=120,
         )
         logger.info(
             f"[+] Browser Gateway listening on ws://{self.ws_host}:{self.port} "
@@ -204,6 +267,7 @@ class BrowserGatewayServer:
         self._active_agents.add(agent)
         logger.info(f"[+] Gateway session started for {websocket.remote_address}")
 
+        close_info = ""
         try:
             await agent.start()
             async for raw_msg in websocket:
@@ -238,12 +302,14 @@ class BrowserGatewayServer:
                         "success": False,
                         "data": {"status": "ERROR", "message": str(exc)},
                     })
-        except ConnectionClosed:
-            pass
+        except ConnectionClosed as exc:
+            close_info = f" (code={exc.code}, reason={exc.reason})"
+        except Exception as exc:
+            logger.exception(f"[!] Unexpected gateway session error: {exc}")
         finally:
             self._active_agents.discard(agent)
             await agent.stop()
-            logger.info(f"[-] Gateway session closed for {websocket.remote_address}")
+            logger.info(f"[-] Gateway session closed for {websocket.remote_address}{close_info}")
 
 
 def parse_args():
