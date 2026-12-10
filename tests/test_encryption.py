@@ -142,8 +142,54 @@ def test_anti_replay_window():
     assert rw.check_and_update(100) is True  # max_seq=100
     # Window is now [37, 100]. Packet 30 is < 37 (too old)
     assert rw.check_and_update(30) is False
+    assert rw.check_and_update(0) is False
+    assert rw.check_and_update(36) is False
     # Packet 40 is >= 37 and unseen -> accepted
     assert rw.check_and_update(40) is True
+    # Negative sequence numbers are always rejected
+    assert rw.check_and_update(-1) is False
+
+
+@pytest.mark.asyncio
+async def test_unauthenticated_high_seq_does_not_poison_replay_window():
+    """Forged UDP packets failing AEAD tag verification must not advance the replay window."""
+    relay = UDPRelayServer(host="127.0.0.1", port=0)
+    await relay.start()
+    relay_port = relay.transport.get_extra_info("sockname")[1]
+
+    room_key = os.urandom(32)
+    c1 = AsyncUDPClient("127.0.0.1", relay_port, room_id=203, sender_id=1, crypto_engine=MediaCryptoEngine(1, room_key))
+    c2 = AsyncUDPClient("127.0.0.1", relay_port, room_id=203, sender_id=2, crypto_engine=MediaCryptoEngine(2, room_key))
+    attacker = AsyncUDPClient("127.0.0.1", relay_port, room_id=203, sender_id=1, crypto_engine=MediaCryptoEngine(1, os.urandom(32)))
+
+    received = []
+    c2.register_stream_listener(STREAM_TYPE_AUDIO, lambda h, p: received.append((h, p)))
+
+    await c1.start()
+    await c2.start()
+    await attacker.start()
+    try:
+        assert await c1.register_with_relay() is True
+        assert await c2.register_with_relay() is True
+
+        c1.send_media(STREAM_TYPE_AUDIO, b"legit-1")
+        await asyncio.sleep(0.05)
+
+        attacker._sequence_counters[STREAM_TYPE_AUDIO] = 50000
+        attacker.send_media(STREAM_TYPE_AUDIO, b"forged")
+        await asyncio.sleep(0.05)
+
+        c1.send_media(STREAM_TYPE_AUDIO, b"legit-2")
+        await asyncio.sleep(0.05)
+
+        assert c2.total_auth_failed_dropped >= 1
+        assert [p for _, p in received] == [b"legit-1", b"legit-2"]
+    finally:
+        c1.close()
+        c2.close()
+        attacker.close()
+        relay.close()
+        await asyncio.sleep(0.02)
 
 
 @pytest.mark.asyncio

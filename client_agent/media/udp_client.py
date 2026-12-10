@@ -24,6 +24,7 @@ from shared.constants import (
     PROTOCOL_VERSION,
 )
 from shared.protocol import pack_packet, unpack_packet, PacketValidationError
+from shared.udp_transport import configure_udp_transport, recover_udp_transport
 from client_agent.security.replay_window import ReplayWindow
 from client_agent.security.crypto_engine import CryptoSecurityError
 from client_agent.media.video_fragmenter import fragment_frame
@@ -41,6 +42,10 @@ class UDPClientProtocol(asyncio.DatagramProtocol):
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:
         self.transport = transport
+        configure_udp_transport(transport)
+
+    def error_received(self, exc: Exception) -> None:
+        recover_udp_transport(self.transport, exc)
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
         try:
@@ -259,12 +264,13 @@ class AsyncUDPClient:
         stream_key = (header["stream_type"], header["sender_id"])
         seq = header["sequence_number"]
 
-        # Anti-Replay Protection Check (RFC 6479)
+        # Anti-Replay Protection Check (RFC 6479): reject duplicates/stale packets before AEAD,
+        # and only advance the window after AEAD tag verification succeeds.
         if stream_key not in self._replay_windows:
             self._replay_windows[stream_key] = ReplayWindow()
 
         replay_win = self._replay_windows[stream_key]
-        if not replay_win.check_and_update(seq):
+        if not replay_win.is_valid(seq):
             self.total_replayed_dropped += 1
             logger.warning(f"[!] Dropped replayed/stale packet from Sender {header['sender_id']} Seq {seq}")
             return
@@ -295,6 +301,11 @@ class AsyncUDPClient:
                 self.total_auth_failed_dropped += 1
                 logger.error(f"[!] Authentication tag failure from Sender {header['sender_id']}: {e}")
                 return
+
+        if not replay_win.check_and_update(seq):
+            self.total_replayed_dropped += 1
+            logger.warning(f"[!] Dropped replayed/stale packet from Sender {header['sender_id']} Seq {seq}")
+            return
 
         self.total_packets_received += 1
         self.total_bytes_received += len(final_payload)

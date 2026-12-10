@@ -23,12 +23,30 @@ class ReplayWindow:
         self.max_seq: int = -1
         self.bitmap: int = 0  # 64-bit integer bitmask
 
+    def is_valid(self, seq: int) -> bool:
+        """
+        Checks whether *seq* would be accepted without mutating the window state.
+        Allows checking replay bounds prior to AEAD verification and committing
+        only after authentication succeeds.
+        """
+        if seq < 0:
+            return False
+        if self.max_seq == -1 or seq > self.max_seq:
+            return True
+        diff = self.max_seq - seq
+        if diff >= self.window_size:
+            return False
+        return (self.bitmap & (1 << diff)) == 0
+
     def check_and_update(self, seq: int) -> bool:
         """
         Validates the sequence number against the sliding window.
         If valid and new, updates the internal window state and returns True.
         If replayed, duplicate, or stale, returns False.
         """
+        if seq < 0:
+            return False
+
         # First packet initialization
         if self.max_seq == -1:
             self.max_seq = seq
@@ -50,13 +68,6 @@ class ReplayWindow:
         # Case 2: Stale packet arriving older than window boundary
         diff = self.max_seq - seq
         if diff >= self.window_size:
-            # Check for sequence counter wrap or sender reconnection (large backwards jump or restarted sequence)
-            if diff > 1000 or seq < self.window_size:
-                # Sequence counter was reset on peer restart / new stream session
-                self.max_seq = seq
-                self.bitmap = 1
-                return True
-            # Packet is too old; drop immediately
             return False
 
         # Case 3: Packet falls within the sliding window

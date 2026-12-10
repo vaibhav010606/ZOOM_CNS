@@ -15,6 +15,8 @@ from shared.messages import (
     MSG_LEAVE_ROOM,
     MSG_HOST_KICK,
     MSG_HOST_END_ROOM,
+    MSG_HOST_APPROVE_JOIN,
+    MSG_CANCEL_JOIN_REQUEST,
     MSG_MUTE_STATE,
     MSG_CHAT,
 )
@@ -52,18 +54,40 @@ class ClientControlHandler:
             self.username = resp["payload"]["username"]
         return resp
 
-    async def create_room(self, title: str, password: Optional[str] = None) -> dict:
+    async def create_room(
+        self,
+        title: str,
+        password: Optional[str] = None,
+        require_approval: bool = False,
+        room_id: Optional[str] = None,
+        max_participants: Optional[int] = None,
+        allow_host_controls: bool = True,
+    ) -> dict:
+        payload: Dict[str, Any] = {
+            "title": title,
+            "password": password,
+            "require_approval": bool(require_approval),
+            "allow_host_controls": bool(allow_host_controls),
+        }
+        if room_id:
+            payload["room_id"] = str(room_id).strip()
+        if max_participants is not None:
+            payload["max_participants"] = int(max_participants)
         msg = create_message(
             message_type=MSG_CREATE_ROOM,
             sender_id=self.user_id or "anonymous",
-            payload={"title": title, "password": password},
+            payload=payload,
         )
         resp = await self.client.send_and_wait(msg)
         if resp["payload"].get("status") == "OK":
             self.is_host = True
         return resp
 
-    async def join_room(self, room_id: str, password: Optional[str] = None) -> dict:
+    async def join_room(
+        self, room_id: str, password: Optional[str] = None, *,
+        audio_muted: bool = False, video_muted: bool = False,
+        media_public_key: Optional[str] = None,
+    ) -> dict:
         msg = create_message(
             message_type=MSG_JOIN_ROOM,
             sender_id=self.user_id or "anonymous",
@@ -72,6 +96,9 @@ class ClientControlHandler:
                 "room_id": room_id,
                 "password": password,
                 "username": self.username or "Guest",
+                "audio_muted": audio_muted,
+                "video_muted": video_muted,
+                "media_public_key": media_public_key,
             },
         )
         resp = await self.client.send_and_wait(msg)
@@ -93,12 +120,17 @@ class ClientControlHandler:
         self.current_room_id = None
         self.is_host = False
 
-    async def kick_participant(self, target_user_id: str) -> None:
+    async def kick_participant(
+        self, target_user_id: str, target_numeric_id: Optional[Any] = None
+    ) -> None:
+        payload: Dict[str, Any] = {"target_user_id": target_user_id}
+        if target_numeric_id is not None:
+            payload["target_numeric_id"] = target_numeric_id
         msg = create_message(
             message_type=MSG_HOST_KICK,
             sender_id=self.user_id,
             room_id=self.current_room_id,
-            payload={"target_user_id": target_user_id},
+            payload=payload,
         )
         await self.client.send_message(msg)
 
@@ -107,6 +139,26 @@ class ClientControlHandler:
             message_type=MSG_HOST_END_ROOM,
             sender_id=self.user_id,
             room_id=self.current_room_id,
+        )
+        await self.client.send_message(msg)
+
+    async def approve_join(
+        self, target_user_id: str, approved: bool, room_id: Optional[str] = None
+    ) -> None:
+        msg = create_message(
+            message_type=MSG_HOST_APPROVE_JOIN,
+            sender_id=self.user_id or "anonymous",
+            room_id=room_id or self.current_room_id,
+            payload={"target_user_id": target_user_id, "approved": bool(approved)},
+        )
+        await self.client.send_message(msg)
+
+    async def cancel_join_request(self, room_id: str) -> None:
+        msg = create_message(
+            message_type=MSG_CANCEL_JOIN_REQUEST,
+            sender_id=self.user_id or "anonymous",
+            room_id=room_id,
+            payload={"room_id": room_id},
         )
         await self.client.send_message(msg)
 

@@ -7,8 +7,6 @@ import argparse
 import http.server
 import logging
 import os
-import socketserver
-import sys
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("web_server")
@@ -18,6 +16,8 @@ FRONTEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "fr
 
 class NoCacheHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
     """Serves static files with zero-caching headers for rapid frontend dev."""
+
+    timeout = 10
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=FRONTEND_DIR, **kwargs)
@@ -29,6 +29,11 @@ class NoCacheHTTPRequestHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
 
+class FrontendHTTPServer(http.server.ThreadingHTTPServer):
+    def __init__(self, address):
+        super().__init__(address, NoCacheHTTPRequestHandler)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Serve the Secure Conferencing Web Frontend")
     parser.add_argument("--host", default="0.0.0.0", help="Host interface to bind (default: 0.0.0.0)")
@@ -38,14 +43,16 @@ def main():
     parser.add_argument("--key", default="certificates/server.key", help="TLS private key path")
     args = parser.parse_args()
 
-    socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer((args.host, args.port), NoCacheHTTPRequestHandler) as httpd:
+    with FrontendHTTPServer((args.host, args.port)) as httpd:
         proto = "http"
         if args.ssl and os.path.exists(args.cert) and os.path.exists(args.key):
             import ssl
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ssl_ctx.load_cert_chain(certfile=args.cert, keyfile=args.key)
-            httpd.socket = ssl_ctx.wrap_socket(httpd.socket, server_side=True)
+            # Handshake on the worker thread so a preconnection cannot block accept().
+            httpd.socket = ssl_ctx.wrap_socket(
+                httpd.socket, server_side=True, do_handshake_on_connect=False
+            )
             proto = "https"
         logger.info("=" * 65)
         logger.info(f" Web Frontend running at: {proto}://{args.host}:{args.port}")
@@ -55,7 +62,6 @@ def main():
             httpd.serve_forever()
         except KeyboardInterrupt:
             logger.info("[*] Shutting down web server...")
-            httpd.shutdown()
 
 
 if __name__ == "__main__":

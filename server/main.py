@@ -61,13 +61,14 @@ class CentralServerDaemon:
         self.room_mgr = RoomManager()
         ssl_ctx = create_server_ssl_context(self.cert_path, self.key_path)
         self.tcp_server = AsyncTCPServer(host=self.tcp_host, port=self.tcp_port, ssl_context=ssl_ctx)
+        self.udp_relay = UDPRelayServer(host=self.udp_host, port=self.udp_port)
         self.handler = ControlHandler(
             server=self.tcp_server,
             database=self.db,
             room_manager=self.room_mgr,
             udp_relay_port=self.udp_port,
+            udp_relay=self.udp_relay,
         )
-        self.udp_relay = UDPRelayServer(host=self.udp_host, port=self.udp_port)
 
     async def start(self) -> None:
         """Starts both TCP control and UDP relay servers."""

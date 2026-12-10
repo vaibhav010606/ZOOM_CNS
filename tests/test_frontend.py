@@ -8,13 +8,13 @@ Tests in this file:
   4. test_static_web_server_delivery       — Spin up local HTTP server and verify HTTP 200 for all assets
 """
 
-import http.server
 import os
 import re
-import socketserver
+import socket
 import threading
 import urllib.request
 import pytest
+from scripts.run_frontend_server import FrontendHTTPServer
 
 
 FRONTEND_DIR = os.path.abspath("frontend")
@@ -66,6 +66,15 @@ def test_html_structure_and_element_ids():
     assert 'id="pane-participants"' in html
     assert 'id="pane-stats"' in html
 
+    # Room Creation Host Controls
+    assert 'id="create-room-id"' in html
+    assert 'id="create-max-participants"' in html
+    assert 'id="create-password"' in html
+    assert 'id="create-require-approval"' in html
+    assert 'id="create-allow-host-controls"' in html
+    assert 'id="btn-create-copy-invite"' in html
+    assert 'id="btn-preview-copy-invite"' in html
+
     # Script tags linked
     assert 'src="js/ws_bridge.js"' in html
     assert 'src="js/screen_share.js"' in html
@@ -74,7 +83,7 @@ def test_html_structure_and_element_ids():
 
 def test_javascript_syntax_validity():
     """Verify JavaScript files do not have unbalanced brackets or syntax anomalies."""
-    js_files = ["ws_bridge.js", "screen_share.js", "app.js"]
+    js_files = ["ws_bridge.js", "screen_share.js", "device_preview.js", "app.js"]
     for js_name in js_files:
         path = os.path.join(FRONTEND_DIR, "js", js_name)
         with open(path, "r", encoding="utf-8") as f:
@@ -90,37 +99,48 @@ def test_javascript_syntax_validity():
         assert open_brackets == 0, f"Unbalanced brackets in {js_name}"
 
 
+def test_app_js_in_call_host_and_termination_handlers():
+    """Verify frontend handles kick user_id, host transfer controls, and non-blocking termination."""
+    app_path = os.path.join(FRONTEND_DIR, "js", "app.js")
+    with open(app_path, "r", encoding="utf-8") as f:
+        code = f.read()
+
+    assert "target_user_id: peer.userId || senderId" in code
+    assert "payload.host_user_id" in code
+    assert "btnHostEndCall.classList.toggle" in code
+    assert "localHostTag.classList.toggle" in code
+    assert "alert(" not in code
+    assert "createRequireApproval" in code
+    assert "createAllowHostControls" in code
+    assert "createMaxParticipantsSelect" in code
+    assert "host_approve_join" in code
+    assert "join_approved" in code
+    assert "join_declined" in code
+
+
 def test_static_web_server_delivery():
-    """Serve the frontend directory via Python's built-in HTTP server and fetch all assets."""
-    class CustomHandler(http.server.SimpleHTTPRequestHandler):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=FRONTEND_DIR, **kwargs)
-
-        def log_message(self, format, *args):
-            pass  # Silence console output during tests
-
-    with socketserver.TCPServer(("127.0.0.1", 0), CustomHandler) as httpd:
+    """Serve all assets even when the browser opens a connection before sending a request."""
+    with FrontendHTTPServer(("127.0.0.1", 0)) as httpd:
         port = httpd.server_address[1]
         server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         server_thread.start()
 
         base_url = f"http://127.0.0.1:{port}"
 
-        # Fetch index.html
-        with urllib.request.urlopen(f"{base_url}/index.html") as response:
-            assert response.status == 200
-            content = response.read().decode("utf-8")
-            assert "<!DOCTYPE html>" in content
+        try:
+            with socket.create_connection(httpd.server_address, timeout=2):
+                with urllib.request.urlopen(f"{base_url}/index.html", timeout=2) as response:
+                    assert response.status == 200
+                    assert "<!DOCTYPE html>" in response.read().decode("utf-8")
 
-        # Fetch CSS
-        with urllib.request.urlopen(f"{base_url}/css/styles.css") as response:
-            assert response.status == 200
-            assert "video-grid" in response.read().decode("utf-8")
+                with urllib.request.urlopen(f"{base_url}/css/styles.css", timeout=2) as response:
+                    assert response.status == 200
+                    assert "video-grid" in response.read().decode("utf-8")
 
-        # Fetch JavaScript modules
-        for js_file in ["ws_bridge.js", "screen_share.js", "app.js"]:
-            with urllib.request.urlopen(f"{base_url}/js/{js_file}") as response:
-                assert response.status == 200
-                assert len(response.read()) > 50
-
-        httpd.shutdown()
+                for js_file in ["ws_bridge.js", "screen_share.js", "device_preview.js", "app.js"]:
+                    with urllib.request.urlopen(f"{base_url}/js/{js_file}", timeout=2) as response:
+                        assert response.status == 200
+                        assert len(response.read()) > 50
+        finally:
+            httpd.shutdown()
+            server_thread.join()

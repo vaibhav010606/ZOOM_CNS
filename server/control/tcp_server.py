@@ -39,6 +39,7 @@ class ClientSession:
         self.client_address = client_address
         self.user_id: Optional[str] = None
         self.room_id: Optional[str] = None
+        self.pending_room_id: Optional[str] = None
         self.accumulator = StreamAccumulator()
         self.authenticated = False
         self.is_active = True
@@ -86,6 +87,7 @@ class AsyncTCPServer:
         self._server: Optional[asyncio.Server] = None
         self.sessions: Dict[str, ClientSession] = {}
         self._message_handlers: Dict[str, Callable[[ClientSession, dict], Coroutine]] = {}
+        self._on_disconnect_callback: Optional[Callable[[ClientSession], Coroutine]] = None
         self._register_default_handlers()
 
     def _register_default_handlers(self) -> None:
@@ -96,6 +98,12 @@ class AsyncTCPServer:
     ) -> None:
         """Registers an asynchronous handler for a specific control message_type."""
         self._message_handlers[message_type] = handler
+
+    def set_disconnect_handler(
+        self, callback: Callable[[ClientSession], Coroutine]
+    ) -> None:
+        """Registers an asynchronous callback invoked when a client session disconnects."""
+        self._on_disconnect_callback = callback
 
     async def _handle_ping(self, session: ClientSession, msg: dict) -> None:
         """Responds to client keep-alive pings."""
@@ -212,6 +220,11 @@ class AsyncTCPServer:
 
     async def _cleanup_session(self, session: ClientSession) -> None:
         self.sessions.pop(session.session_id, None)
+        if self._on_disconnect_callback:
+            try:
+                await self._on_disconnect_callback(session)
+            except Exception as e:
+                logger.debug(f"[!] Disconnect cleanup callback error for {session.session_id}: {e}")
         await session.close()
         logger.info(f"[*] Cleaned up session: {session.session_id} (Active: {len(self.sessions)})")
 

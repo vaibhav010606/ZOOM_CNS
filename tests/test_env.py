@@ -61,3 +61,49 @@ def test_generated_certificates_exist():
         keyfile=str(cert_dir / "server.key"),
     )
     assert ctx is not None
+
+
+def test_generated_certificates_pass_strict_x509_verification(tmp_path):
+    """Verify generate_dev_certs produces certs accepted under ssl.VERIFY_X509_STRICT."""
+    import threading
+    from scripts.generate_dev_certificates import generate_dev_certs
+    from server.security.tls_context import create_server_ssl_context
+    from client_agent.security.tls_context import create_client_ssl_context
+
+    generate_dev_certs(str(tmp_path))
+    srv_ctx = create_server_ssl_context(str(tmp_path / "server.crt"), str(tmp_path / "server.key"))
+
+    for cli_ctx in (
+        create_client_ssl_context(str(tmp_path / "ca.crt"), check_hostname=True),
+        ssl.create_default_context(cafile=str(tmp_path / "ca.crt")),
+    ):
+        if hasattr(ssl, "VERIFY_X509_STRICT"):
+            cli_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            port = listener.getsockname()[1]
+
+            def accept_once():
+                conn, _ = listener.accept()
+                with srv_ctx.wrap_socket(conn, server_side=True) as tls_conn:
+                    assert tls_conn.recv(4) == b"ping"
+                    tls_conn.sendall(b"pong")
+
+            thread = threading.Thread(target=accept_once, daemon=True)
+            thread.start()
+
+            with socket.create_connection(("127.0.0.1", port), timeout=3) as raw_sock:
+                with cli_ctx.wrap_socket(raw_sock, server_hostname="localhost") as tls_sock:
+                    tls_sock.sendall(b"ping")
+                    assert tls_sock.recv(4) == b"pong"
+            thread.join(timeout=3)
+
+
+def test_requirements_include_runtime_dependencies():
+    """Verify requirements.txt declares PyJWT and other required packages."""
+    req_text = Path("requirements.txt").read_text(encoding="utf-8")
+    assert "PyJWT" in req_text
+    assert "requests" in req_text
+    assert "pytest-asyncio" in req_text

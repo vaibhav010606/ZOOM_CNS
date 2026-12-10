@@ -18,6 +18,7 @@ from shared.constants import (
     STREAM_TYPE_CONTROL,
 )
 from shared.protocol import unpack_packet, pack_packet, PacketValidationError
+from shared.udp_transport import configure_udp_transport, recover_udp_transport
 
 logger = logging.getLogger("udp_relay")
 
@@ -43,7 +44,17 @@ class UDPRelayProtocol(asyncio.DatagramProtocol):
 
     def connection_made(self, transport: asyncio.DatagramTransport) -> None:
         self.transport = transport
+        configure_udp_transport(transport)
         logger.info("[+] UDP Media Relay listening and transport bound.")
+
+    def error_received(self, exc: Exception) -> None:
+        recover_udp_transport(self.transport, exc)
+
+    def remove_member(self, room_id: int, sender_id: int) -> None:
+        """Immediately evict a departed sender's NAT mapping."""
+        self.endpoints.pop((room_id, sender_id), None)
+        if room_id in self.room_members:
+            self.room_members[room_id].discard(sender_id)
 
     def datagram_received(self, data: bytes, addr: Tuple[str, int]) -> None:
         """

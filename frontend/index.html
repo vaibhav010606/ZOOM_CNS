@@ -3,30 +3,34 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Secure Sockets Conferencing</title>
+  <title>CNSAAT | Encrypted Conferencing</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
   <!-- Global Top Bar -->
   <header class="app-header">
     <div class="logo-area">
-      <div class="logo-icon">&#128274;</div>
-      <span class="logo-text">Secure<strong>Conferencing</strong></span>
+      <span class="logo-icon" aria-hidden="true"></span>
+      <span class="logo-text">CNSAAT</span>
     </div>
     <div class="header-right">
       <div id="bridge-status-pill" class="status-pill status-disconnected">
         <span class="status-dot"></span>
-        <span id="bridge-status-text">Bridge Disconnected</span>
+        <span id="bridge-status-text">Bridge offline</span>
       </div>
+      <button id="btn-open-auth" type="button" class="btn btn-secondary header-sign-in">Sign in</button>
       <div id="user-profile-badge" class="profile-badge hidden">
         <span id="profile-username">User</span>
-        <button id="btn-logout" class="btn-text">Logout</button>
+        <button id="btn-logout" class="btn-text">Sign out</button>
       </div>
     </div>
   </header>
 
   <!-- Notification Banner -->
-  <div id="notification-banner" class="notification-banner hidden">
+  <div id="notification-banner" class="notification-banner hidden" role="status">
     <span id="notification-text"></span>
   </div>
 
@@ -35,16 +39,20 @@
     <!-- ========================================== -->
     <!-- VIEW 1: AUTHENTICATION (Login / Register)  -->
     <!-- ========================================== -->
-    <section id="view-auth" class="view-panel active">
+    <section id="view-auth" class="view-panel" aria-labelledby="auth-heading">
       <div class="auth-card">
+        <button id="btn-auth-back" type="button" class="btn-text preview-back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+          <span>Back to meetings</span>
+        </button>
         <div class="auth-header">
-          <h2>Welcome</h2>
-          <p>End-to-End Encrypted Real-Time Video & Audio</p>
+          <h1 id="auth-heading" tabindex="-1">Sign in to CNSAAT</h1>
+          <p id="auth-context">Use your account to create or join a meeting</p>
         </div>
 
         <div class="auth-tabs">
-          <button id="tab-btn-login" class="tab-btn active">Sign In</button>
-          <button id="tab-btn-register" class="tab-btn">Register</button>
+          <button id="tab-btn-login" type="button" class="tab-btn active" aria-pressed="true">Sign in</button>
+          <button id="tab-btn-register" type="button" class="tab-btn" aria-pressed="false">Register</button>
         </div>
 
         <!-- Login Form -->
@@ -57,12 +65,14 @@
             <label for="login-password">Password</label>
             <input type="password" id="login-password" required placeholder="Enter password" autocomplete="current-password">
           </div>
-          <div class="form-group">
-            <label for="bridge-token-input">Bridge Auth Token</label>
-            <input type="text" id="bridge-token-input" placeholder="Optional agent token (if configured)">
-            <small class="helper-text">Token printed by Python local media agent on startup.</small>
-          </div>
-          <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+          <details class="meeting-options connection-options">
+            <summary>Connection settings</summary>
+            <div class="form-group">
+              <label for="bridge-token-input">Media agent token</label>
+              <input type="password" id="bridge-token-input" autocomplete="off" placeholder="Only needed for a custom agent token">
+            </div>
+          </details>
+          <button type="submit" class="btn btn-primary btn-block">Sign in</button>
         </form>
 
         <!-- Register Form -->
@@ -73,12 +83,12 @@
           </div>
           <div class="form-group">
             <label for="reg-password">Password</label>
-            <input type="password" id="reg-password" required placeholder="Choose password (min 6 chars)" autocomplete="new-password">
+            <input type="password" id="reg-password" required placeholder="At least 6 characters" autocomplete="new-password">
           </div>
-          <button type="submit" class="btn btn-primary btn-block">Create Account</button>
+          <button type="submit" class="btn btn-primary btn-block">Create account</button>
         </form>
 
-        <div id="auth-error-msg" class="error-msg hidden"></div>
+        <div id="auth-error-msg" class="error-msg hidden" role="alert"></div>
       </div>
     </section>
 
@@ -86,74 +96,169 @@
     <!-- ========================================== -->
     <!-- VIEW 2: DASHBOARD (Create / Join Meeting)  -->
     <!-- ========================================== -->
-    <section id="view-dashboard" class="view-panel">
+    <section id="view-dashboard" class="view-panel active" aria-labelledby="meeting-home-heading">
       <div class="dashboard-container">
         <div class="dashboard-hero">
-          <h1>Secure Meeting Hub</h1>
-          <p>Create a password-protected conference room or join an ongoing session.</p>
+          <h1 id="meeting-home-heading" tabindex="-1">Start or join a meeting</h1>
+          <p>Check your camera and mic before joining a room</p>
         </div>
 
         <div class="dashboard-cards">
-          <!-- Card: Create Meeting -->
-          <div class="dash-card">
-            <div class="card-icon">&#10024;</div>
-            <h3>New Meeting</h3>
-            <p>Start a secure encrypted room for up to 4 participants.</p>
+          <section class="dash-card" aria-labelledby="start-meeting-heading">
+            <span class="meeting-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>
+            </span>
+            <h2 id="start-meeting-heading">New meeting</h2>
+            <p>Configure your room and copy the invite link before joining</p>
             <form id="form-create-room">
               <div class="form-group">
-                <label for="create-title">Meeting Title</label>
-                <input type="text" id="create-title" placeholder="Project Standup" required>
+                <label for="create-title">Meeting name</label>
+                <input type="text" id="create-title" placeholder="New meeting">
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="create-room-id">Meeting code (room_id)</label>
+                  <div class="input-with-action">
+                    <input type="text" id="create-room-id" class="mono-input" placeholder="room-1234abcd" autocomplete="off" spellcheck="false">
+                    <button id="btn-create-copy-invite" type="button" class="btn btn-secondary btn-sm">Copy link</button>
+                  </div>
+                </div>
+                <div class="form-group">
+                  <label for="create-max-participants">Participant limit</label>
+                  <select id="create-max-participants" aria-label="Participant limit">
+                    <option value="4" selected>Up to 4 (max)</option>
+                    <option value="3">Up to 3</option>
+                    <option value="2">Up to 2</option>
+                  </select>
+                </div>
               </div>
               <div class="form-group">
-                <label for="create-password">Meeting Password</label>
-                <input type="password" id="create-password" placeholder="Optional room password">
+                <label for="create-password">Room password (optional)</label>
+                <input type="password" id="create-password" placeholder="Optional password" autocomplete="new-password">
               </div>
-              <button type="submit" class="btn btn-primary btn-block">Create Room</button>
+              <div class="host-options-group" role="group" aria-label="Host options">
+                <label class="checkbox-option" for="create-require-approval">
+                  <input type="checkbox" id="create-require-approval">
+                  <span>Require host approval to join</span>
+                </label>
+                <label class="checkbox-option" for="create-allow-host-controls">
+                  <input type="checkbox" id="create-allow-host-controls" checked>
+                  <span>Enable post-join host controls (Kick and End for all)</span>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary btn-block">Start meeting</button>
             </form>
-          </div>
+            <div id="create-error-msg" class="error-msg hidden" role="alert"></div>
+          </section>
 
-          <!-- Card: Join Meeting -->
-          <div class="dash-card">
-            <div class="card-icon">&#128279;</div>
-            <h3>Join Meeting</h3>
-            <p>Enter a Room ID and password to connect to an existing call.</p>
+          <section class="dash-card" aria-labelledby="join-meeting-heading">
+            <span class="meeting-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" x2="16" y1="12" y2="12"/></svg>
+            </span>
+            <h2 id="join-meeting-heading">Join a meeting</h2>
             <form id="form-join-room">
               <div class="form-group">
-                <label for="join-room-id">Room ID</label>
-                <input type="text" id="join-room-id" placeholder="e.g. 101 or UUID" required>
+                <label for="join-room-id">Meeting code or invite link</label>
+                <input type="text" id="join-room-id" placeholder="room-1234abcd" autocomplete="off" spellcheck="false" required>
               </div>
-              <div class="form-group">
-                <label for="join-password">Meeting Password</label>
-                <input type="password" id="join-password" placeholder="Enter password if required">
-              </div>
-              <button type="submit" class="btn btn-secondary btn-block">Join Call</button>
+              <button type="submit" class="btn btn-secondary btn-block">Continue</button>
             </form>
-          </div>
+            <div id="dash-error-msg" class="error-msg hidden" role="alert"></div>
+          </section>
         </div>
-
-        <div id="dash-error-msg" class="error-msg hidden"></div>
       </div>
     </section>
 
+    <section id="view-preview" class="view-panel" aria-labelledby="preview-heading">
+      <div class="preview-container">
+        <button id="btn-preview-back" type="button" class="btn-text preview-back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>
+          <span>Back to meetings</span>
+        </button>
+        <div class="preview-layout">
+          <div class="preview-device-panel">
+            <div class="preview-stage">
+              <video id="preview-camera" class="hidden" autoplay muted playsinline aria-label="Camera preview"></video>
+              <div id="preview-camera-placeholder" class="preview-placeholder">
+                <div id="preview-initial" class="preview-initial" aria-hidden="true"></div>
+                <span id="preview-camera-status" role="status">Camera off</span>
+              </div>
+              <span class="preview-tile-caption">You</span>
+            </div>
+            <div class="preview-controls">
+              <button id="btn-preview-camera" class="btn btn-secondary" type="button" aria-label="Camera" aria-pressed="false">Camera off</button>
+              <button id="btn-preview-mic" class="btn btn-secondary" type="button" aria-label="Microphone" aria-pressed="false">Mic off</button>
+            </div>
+            <div class="preview-audio-check">
+              <label for="preview-mic-level">Microphone level</label>
+              <meter id="preview-mic-level" min="0" max="1" value="0"></meter>
+              <span id="preview-mic-status" role="status">Mic off</span>
+            </div>
+          </div>
+          <div class="preview-details">
+            <h1 id="preview-heading" tabindex="-1">Ready to join?</h1>
+            <p id="preview-room-name" class="preview-room-name"></p>
+            <div id="preview-room-meta" class="preview-room-meta hidden">
+              <span class="call-badge"><span>Code</span> <strong id="preview-room-code">-</strong></span>
+              <button id="btn-preview-copy-invite" type="button" class="btn btn-secondary btn-sm">Copy invite link</button>
+            </div>
+            <p id="preview-room-summary" class="preview-summary hidden"></p>
+            <p class="preview-hint">Check your camera and mic before entering</p>
+            <form id="form-enter-meeting">
+              <div id="join-password-group" class="form-group hidden">
+                <label for="join-password">Room password</label>
+                <input type="password" id="join-password" autocomplete="off" disabled>
+              </div>
+              <div id="preview-error" class="error-msg hidden" role="alert"></div>
+              <div id="waiting-approval-box" class="waiting-approval-box hidden" role="status">
+                <p id="waiting-approval-text">Waiting for host approval</p>
+                <button id="btn-cancel-wait" type="button" class="btn btn-secondary btn-block">Cancel request</button>
+              </div>
+              <button id="btn-enter-meeting" type="submit" class="btn btn-primary btn-block">Join now</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- ========================================== -->
     <!-- VIEW 3: IN-CALL INTERFACE (Video Grid & UI) -->
     <!-- ========================================== -->
-    <section id="view-call" class="view-panel">
+    <section id="view-call" class="view-panel" aria-labelledby="call-title-display">
       <div class="call-layout">
 
         <!-- Stage Area (Video Grid) -->
         <div class="call-stage">
-          <!-- Call Header Overlay -->
-          <div class="call-header-overlay">
+          <header class="call-header">
             <div class="call-info">
-              <span id="call-title-display" class="call-title">Meeting Room</span>
-              <span class="call-badge">Room ID: <strong id="call-room-id-display">-</strong></span>
-              <button id="btn-copy-room-id" class="btn-icon-tiny" title="Copy Room ID">&#128203;</button>
+              <h1 id="call-title-display" class="call-title" tabindex="-1">Meeting room</h1>
+              <span class="call-badge">
+                <span>Meeting code</span>
+                <strong id="call-room-id-display">-</strong>
+                <span aria-hidden="true">·</span>
+                <span id="call-capacity-display">Max 4</span>
+              </span>
             </div>
-            <div class="call-timer-box">
-              <span class="recording-dot"></span>
-              <span id="call-timer">00:00</span>
+            <div class="call-header-actions">
+              <div class="call-timer-box">
+                <span class="call-icon icon-clock" aria-hidden="true"></span>
+                <span id="call-timer" aria-label="Call duration">00:00</span>
+              </div>
+              <button id="btn-copy-invite" class="copy-invite" type="button">
+                <span class="call-icon icon-link" aria-hidden="true"></span>
+                Copy invite link
+              </button>
+            </div>
+          </header>
+
+          <div id="approval-toast" class="approval-toast hidden" role="region" aria-label="Waiting room request">
+            <div class="approval-toast-info">
+              <strong id="approval-toast-name">Someone</strong>
+              <span>wants to join this meeting</span>
+            </div>
+            <div class="approval-toast-actions">
+              <button id="btn-toast-decline" type="button" class="btn-decline">Decline</button>
+              <button id="btn-toast-admit" type="button" class="btn-admit">Admit</button>
             </div>
           </div>
 
@@ -161,130 +266,125 @@
           <div id="video-grid" class="video-grid grid-1">
             <!-- Tile 0: Local User (Always Present) -->
             <div id="tile-local" class="video-tile active-tile">
-              <canvas id="canvas-local" class="video-canvas" width="640" height="480"></canvas>
+              <canvas id="canvas-local" class="video-canvas hidden" width="640" height="480"></canvas>
               <div id="avatar-local" class="avatar-placeholder hidden">
-                <span class="avatar-initials">YOU</span>
+                <span id="call-local-initials" class="avatar-initials"></span>
               </div>
               <div class="tile-overlay">
-                <span class="tile-name">You <span id="local-host-tag" class="host-pill hidden">HOST</span></span>
-                <span id="local-mic-badge" class="mic-badge">&#127908;</span>
+                <span class="tile-name">You <span id="local-host-tag" class="host-pill hidden">Host</span></span>
+                <span id="local-mic-badge" class="mic-badge" role="img" aria-label="Microphone on"><span class="call-icon icon-mic" aria-hidden="true"></span></span>
               </div>
             </div>
 
             <!-- Tile 1: Remote Participant 1 -->
             <div id="tile-peer-1" class="video-tile hidden">
-              <canvas id="canvas-peer-1" class="video-canvas" width="640" height="480"></canvas>
+              <canvas id="canvas-peer-1" class="video-canvas hidden" width="640" height="480"></canvas>
               <div id="avatar-peer-1" class="avatar-placeholder">
                 <span class="avatar-initials">P1</span>
               </div>
               <div class="tile-overlay">
                 <span id="name-peer-1" class="tile-name">Participant 1</span>
-                <span id="mic-peer-1" class="mic-badge">&#127908;</span>
+                <span id="mic-peer-1" class="mic-badge" role="img" aria-label="Microphone on"><span class="call-icon icon-mic" aria-hidden="true"></span></span>
               </div>
             </div>
 
             <!-- Tile 2: Remote Participant 2 -->
             <div id="tile-peer-2" class="video-tile hidden">
-              <canvas id="canvas-peer-2" class="video-canvas" width="640" height="480"></canvas>
+              <canvas id="canvas-peer-2" class="video-canvas hidden" width="640" height="480"></canvas>
               <div id="avatar-peer-2" class="avatar-placeholder">
                 <span class="avatar-initials">P2</span>
               </div>
               <div class="tile-overlay">
                 <span id="name-peer-2" class="tile-name">Participant 2</span>
-                <span id="mic-peer-2" class="mic-badge">&#127908;</span>
+                <span id="mic-peer-2" class="mic-badge" role="img" aria-label="Microphone on"><span class="call-icon icon-mic" aria-hidden="true"></span></span>
               </div>
             </div>
 
             <!-- Tile 3: Remote Participant 3 -->
             <div id="tile-peer-3" class="video-tile hidden">
-              <canvas id="canvas-peer-3" class="video-canvas" width="640" height="480"></canvas>
+              <canvas id="canvas-peer-3" class="video-canvas hidden" width="640" height="480"></canvas>
               <div id="avatar-peer-3" class="avatar-placeholder">
                 <span class="avatar-initials">P3</span>
               </div>
               <div class="tile-overlay">
                 <span id="name-peer-3" class="tile-name">Participant 3</span>
-                <span id="mic-peer-3" class="mic-badge">&#127908;</span>
+                <span id="mic-peer-3" class="mic-badge" role="img" aria-label="Microphone on"><span class="call-icon icon-mic" aria-hidden="true"></span></span>
               </div>
             </div>
           </div>
 
-          <!-- In-Call Bottom Control Bar -->
           <footer class="call-controls">
-            <!-- Audio Toggle -->
-            <button id="btn-toggle-mic" class="control-btn" title="Toggle Microphone">
-              <span class="btn-icon">&#127908;</span>
-              <span class="btn-label">Mute</span>
-            </button>
+            <div class="call-controls-main" role="group" aria-label="Call controls">
+              <button id="btn-toggle-mic" class="control-btn" type="button">
+                <span class="call-icon icon-mic" aria-hidden="true"></span>
+                <span class="btn-label">Mute</span>
+              </button>
+              <button id="btn-toggle-cam" class="control-btn" type="button">
+                <span class="call-icon icon-camera" aria-hidden="true"></span>
+                <span class="btn-label">Stop video</span>
+              </button>
+              <button id="btn-toggle-screen" class="control-btn" type="button">
+                <span class="call-icon icon-share" aria-hidden="true"></span>
+                <span class="btn-label">Share screen</span>
+              </button>
+              <button id="btn-leave-call" class="control-btn call-leave" type="button">
+                <span class="call-icon icon-leave" aria-hidden="true"></span>
+                <span class="btn-label">Leave call</span>
+              </button>
+            </div>
 
-            <!-- Video Toggle -->
-            <button id="btn-toggle-cam" class="control-btn" title="Toggle Camera">
-              <span class="btn-icon">&#127909;</span>
-              <span class="btn-label">Stop Video</span>
-            </button>
-
-            <!-- Screen Share Toggle -->
-            <button id="btn-toggle-screen" class="control-btn" title="Share Screen">
-              <span class="btn-icon">&#128187;</span>
-              <span class="btn-label">Share Screen</span>
-            </button>
-
-            <!-- Chat Drawer Toggle -->
-            <button id="btn-toggle-chat" class="control-btn" title="Text Chat">
-              <span class="btn-icon">&#128172;</span>
-              <span class="btn-label">Chat</span>
-              <span id="chat-badge" class="unread-badge hidden">0</span>
-            </button>
-
-            <!-- Participants Drawer Toggle -->
-            <button id="btn-toggle-participants" class="control-btn" title="Participant List">
-              <span class="btn-icon">&#128101;</span>
-              <span class="btn-label">Participants</span>
-            </button>
-
-            <!-- Network Stats Drawer Toggle -->
-            <button id="btn-toggle-stats" class="control-btn" title="Connection Statistics">
-              <span class="btn-icon">&#128200;</span>
-              <span class="btn-label">Stats</span>
-            </button>
-
-            <!-- Leave Meeting -->
-            <button id="btn-leave-call" class="control-btn btn-danger" title="Leave Call">
-              <span class="btn-icon">&#128222;</span>
-              <span class="btn-label">Leave</span>
-            </button>
-
-            <!-- Host End Meeting -->
-            <button id="btn-host-end-call" class="control-btn btn-danger hidden" title="End Room for All">
-              <span class="btn-icon">&#128683;</span>
-              <span class="btn-label">End Room</span>
-            </button>
+            <div class="call-controls-side" role="group" aria-label="Meeting tools">
+              <button id="btn-toggle-participants" class="control-btn" type="button" aria-controls="call-sidebar" aria-expanded="false">
+                <span class="call-icon icon-people" aria-hidden="true"></span>
+                <span class="btn-label">People</span>
+                <span id="pending-badge" class="unread-badge hidden">0</span>
+              </button>
+              <button id="btn-toggle-chat" class="control-btn" type="button" aria-controls="call-sidebar" aria-expanded="false">
+                <span class="call-icon icon-chat" aria-hidden="true"></span>
+                <span class="btn-label">Chat</span>
+                <span id="chat-badge" class="unread-badge hidden">0</span>
+              </button>
+              <button id="btn-toggle-stats" class="control-btn" type="button" aria-controls="call-sidebar" aria-expanded="false">
+                <span class="call-icon icon-stats" aria-hidden="true"></span>
+                <span class="btn-label">Stats</span>
+              </button>
+              <button id="btn-host-end-call" class="control-btn call-end hidden" type="button">
+                <span class="btn-label">End for all</span>
+              </button>
+            </div>
           </footer>
         </div>
 
         <!-- Collapsible Side Drawer (Chat / Participants / Stats) -->
-        <aside id="call-sidebar" class="call-sidebar hidden">
+        <aside id="call-sidebar" class="call-sidebar hidden" aria-label="Meeting tools">
           <div class="sidebar-header">
             <div class="sidebar-tabs">
               <button id="side-tab-chat" class="side-tab-btn active">Chat</button>
-              <button id="side-tab-participants" class="side-tab-btn">People (<span id="participant-count">1</span>)</button>
+              <button id="side-tab-participants" class="side-tab-btn">People (<span id="participant-count">1</span><span id="participant-capacity" class="capacity-meta">/4</span>)</button>
               <button id="side-tab-stats" class="side-tab-btn">Stats</button>
             </div>
-            <button id="btn-close-sidebar" class="btn-icon-tiny">&#10005;</button>
+            <button id="btn-close-sidebar" class="btn-icon-tiny" type="button" aria-label="Close meeting tools">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
           </div>
 
           <!-- Drawer Pane 1: Text Chat -->
           <div id="pane-chat" class="sidebar-pane active">
             <div id="chat-messages" class="chat-messages">
-              <div class="chat-system-msg">Meeting started. Messages are sent securely over TCP/TLS.</div>
+              <div class="chat-system-msg">Messages are encrypted over the TLS control channel</div>
             </div>
             <form id="form-chat" class="chat-input-bar">
-              <input type="text" id="chat-input" placeholder="Type a message..." required autocomplete="off">
+              <input type="text" id="chat-input" placeholder="Send a message" required autocomplete="off">
               <button type="submit" class="btn btn-primary btn-sm">Send</button>
             </form>
           </div>
 
           <!-- Drawer Pane 2: Participants List -->
           <div id="pane-participants" class="sidebar-pane">
+            <div id="pending-approvals-section" class="pending-approvals hidden">
+              <h4 class="pending-heading">Waiting to join (<span id="pending-count">0</span>)</h4>
+              <ul id="pending-approvals-list" class="participants-list"></ul>
+            </div>
             <ul id="participants-list" class="participants-list">
               <!-- Dynamically populated -->
             </ul>
@@ -293,29 +393,29 @@
           <!-- Drawer Pane 3: Network Diagnostics & Telemetry -->
           <div id="pane-stats" class="sidebar-pane">
             <div class="stats-card">
-              <h4>Real-Time Network Telemetry</h4>
+              <h4>Network telemetry</h4>
               <div class="stat-row">
-                <span>Jitter:</span>
+                <span>Jitter</span>
                 <strong id="stat-jitter">0.0 ms</strong>
               </div>
               <div class="stat-row">
-                <span>Packets Lost:</span>
+                <span>Packets lost</span>
                 <strong id="stat-loss">0</strong>
               </div>
               <div class="stat-row">
-                <span>Packets Received:</span>
+                <span>Packets received</span>
                 <strong id="stat-packets">0</strong>
               </div>
               <div class="stat-row">
-                <span>Payload Data:</span>
+                <span>Payload</span>
                 <strong id="stat-bytes">0 KB</strong>
               </div>
               <div class="stat-row">
-                <span>Replay Rejections:</span>
+                <span>Replay rejections</span>
                 <strong id="stat-replayed">0</strong>
               </div>
               <div class="stat-row">
-                <span>Auth Tag Failures:</span>
+                <span>Auth tag failures</span>
                 <strong id="stat-auth-fails">0</strong>
               </div>
             </div>
@@ -333,6 +433,7 @@
   <!-- Application Scripts -->
   <script src="js/ws_bridge.js"></script>
   <script src="js/screen_share.js"></script>
+  <script src="js/device_preview.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

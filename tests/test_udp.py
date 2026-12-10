@@ -163,3 +163,67 @@ async def test_udp_relay_multi_client_forwarding():
         c2.close()
         c3.close()
         relay.close()
+
+
+@pytest.mark.asyncio
+async def test_udp_relay_survives_closed_peer_port_and_forwards_video():
+    """
+    Regression test for Windows ProactorEventLoop SIO_UDP_CONNRESET / WinError 10054:
+    1. A peer leaves abruptly (closing its UDP socket) while another client sends to the relay.
+    2. New clients must still register with the relay and forward fragmented video frames.
+    """
+    relay = UDPRelayServer(host="127.0.0.1", port=0)
+    await relay.start()
+    relay_port = relay.transport.get_extra_info("sockname")[1]
+
+    c1 = AsyncUDPClient(relay_host="127.0.0.1", relay_port=relay_port, room_id=202, sender_id=1)
+    c2 = AsyncUDPClient(relay_host="127.0.0.1", relay_port=relay_port, room_id=202, sender_id=2)
+    c3 = AsyncUDPClient(relay_host="127.0.0.1", relay_port=relay_port, room_id=303, sender_id=1)
+    c4 = AsyncUDPClient(relay_host="127.0.0.1", relay_port=relay_port, room_id=303, sender_id=2)
+
+    try:
+        await c1.start()
+        await c2.start()
+        assert await c1.register_with_relay(timeout=1.5) is True
+        assert await c2.register_with_relay(timeout=1.5) is True
+
+        # Abruptly close c2's socket and trigger outbound relay traffic to dead port
+        c2.close()
+        for idx in range(5):
+            c1.send_media(stream_type=STREAM_TYPE_AUDIO, payload=f"after-close-{idx}".encode())
+        await asyncio.sleep(0.1)
+
+        # Relay must remain healthy for new clients & multi-fragment video frames
+        await c3.start()
+        await c4.start()
+        assert await c3.register_with_relay(timeout=1.5) is True
+        assert await c4.register_with_relay(timeout=1.5) is True
+
+        assembler = c4.get_frame_assembler(STREAM_TYPE_VIDEO)
+        received_frames = []
+
+        def on_video(header, payload):
+            frame = assembler.add_fragment(
+                sender_id=header["sender_id"],
+                frame_id=header["frame_id"],
+                fragment_index=header["fragment_index"],
+                total_fragments=header["total_fragments"],
+                payload=payload,
+            )
+            if frame is not None:
+                received_frames.append(frame)
+
+        c4.register_stream_listener(STREAM_TYPE_VIDEO, on_video)
+
+        fake_jpeg = b"\xff\xd8\xff" + (b"V" * 35000) + b"\xff\xd9"
+        frags_sent = c3.send_video_frame(fake_jpeg, stream_type=STREAM_TYPE_VIDEO)
+        assert frags_sent > 20
+
+        await asyncio.sleep(0.2)
+        assert received_frames == [fake_jpeg]
+    finally:
+        c1.close()
+        c2.close()
+        c3.close()
+        c4.close()
+        relay.close()

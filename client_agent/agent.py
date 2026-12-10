@@ -26,17 +26,20 @@ from shared.constants import (
 from shared.messages import (
     create_message,
     MSG_CHAT,
+    MSG_ERROR,
     MSG_PARTICIPANT_JOINED,
     MSG_PARTICIPANT_LEFT,
     MSG_ROOM_STATE,
     MSG_MUTE_STATE,
     MSG_HOST_KICK,
     MSG_HOST_END_ROOM,
+    MSG_JOIN_APPROVAL_REQUEST,
 )
 from client_agent.control.tcp_client import AsyncTCPClient
 from client_agent.control.control_handler import ClientControlHandler
 from client_agent.security.tls_context import create_client_ssl_context
 from client_agent.security.crypto_engine import MediaCryptoEngine
+from client_agent.security.key_exchange import X25519KeyExchange
 from client_agent.media.udp_client import AsyncUDPClient
 from client_agent.media.audio_codec import AudioCodec
 from client_agent.media.audio_capture import AudioCapture
@@ -46,6 +49,8 @@ from client_agent.media.video_capture import VideoCapture
 from client_agent.media.frame_assembler import FrameAssembler
 from client_agent.bridge.local_ws import LocalWebSocketBridge
 from websockets.asyncio.server import ServerConnection
+from websockets.exceptions import ConnectionClosed
+from websockets.protocol import State
 
 logger = logging.getLogger("local_media_agent")
 
@@ -104,6 +109,10 @@ class LocalMediaAgent:
 
         # 3. Media Transports & Engines
         self.crypto_engine: Optional[MediaCryptoEngine] = None
+        self._media_exchange = None
+        self._media_room_id = None
+        self._pending_join_exchange: Optional[X25519KeyExchange] = None
+        self._pending_join_room_id: Optional[str] = None
         self.udp_client: Optional[AsyncUDPClient] = None
 
         # 4. Audio Subsystems
@@ -128,6 +137,8 @@ class LocalMediaAgent:
         self.numeric_room_id: int = 0
         self.is_audio_muted: bool = False
         self.is_video_muted: bool = False
+        self._account_browser: Optional[ServerConnection] = None
+        self._browser_action_lock = asyncio.Lock()
         self._browser_capturing_camera: bool = False
         self._last_browser_frame_time: float = 0.0
         self._stats_task: Optional[asyncio.Task] = None
@@ -178,6 +189,49 @@ class LocalMediaAgent:
     async def _handle_browser_action(
         self, action: str, data: Dict[str, Any], websocket: ServerConnection
     ) -> None:
+        """Keep meeting actions tied to the browser that signed into this agent."""
+        async with self._browser_action_lock:
+            if action == "login" and (self.control.current_room_id or self._pending_join_room_id):
+                if self._account_browser and self._account_browser.state is State.OPEN:
+                    await self._send_browser_error(
+                        websocket, action, "Leave the meeting in the signed-in tab before switching accounts."
+                    )
+                    return
+                if self._pending_join_room_id and self.tcp_client.is_connected:
+                    await self.control.cancel_join_request(self._pending_join_room_id)
+                self._pending_join_exchange = None
+                self._pending_join_room_id = None
+                await self._teardown_media_session()
+                await self.control.leave_room()
+
+            standalone_media_action = self._account_browser is None and action in (
+                "toggle_audio", "toggle_video", "send_camera_frame",
+                "send_screen_frame", "stop_browser_camera", "get_stats",
+            )
+            if (
+                action not in ("login", "register")
+                and websocket is not self._account_browser
+                and not standalone_media_action
+            ):
+                if action not in ("send_camera_frame", "send_screen_frame", "stop_browser_camera"):
+                    await self._send_browser_error(websocket, action, "Sign in again in this tab.")
+                return
+
+            await self._dispatch_browser_action(action, data, websocket)
+
+    async def _send_browser_error(
+        self, websocket: ServerConnection, action: str, message: str
+    ) -> None:
+        await websocket.send(json.dumps({
+            "type": "action_response",
+            "action": action,
+            "success": False,
+            "data": {"message": message},
+        }))
+
+    async def _dispatch_browser_action(
+        self, action: str, data: Dict[str, Any], websocket: ServerConnection
+    ) -> None:
         """Processes high-level commands arriving from the browser frontend."""
         logger.debug(f"[Browser -> Agent] Action: {action}")
 
@@ -194,11 +248,19 @@ class LocalMediaAgent:
             resp = await self.control.login(data.get("username", ""), data.get("password", ""))
             success = resp["payload"].get("status") == "OK"
             if success:
+                previous_browser = self._account_browser
+                self._account_browser = websocket
+                if previous_browser is not None and previous_browser is not websocket:
+                    try:
+                        await previous_browser.send(json.dumps({"type": "session_replaced"}))
+                    except ConnectionClosed:
+                        pass
                 import zlib
                 # Derive deterministic 32-bit numeric sender ID from user_id for UDP headers
                 uid = resp["payload"].get("user_id", "")
                 self.numeric_sender_id = zlib.crc32(uid.encode("utf-8")) & 0xFFFFFFFF
                 resp["payload"]["numeric_id"] = self.numeric_sender_id
+                resp["payload"]["browser_session_bound"] = True
             await websocket.send(json.dumps({
                 "type": "action_response",
                 "action": "login",
@@ -207,7 +269,14 @@ class LocalMediaAgent:
             }))
 
         elif action == "create_room":
-            resp = await self.control.create_room(data.get("title", "Meeting"), data.get("password"))
+            resp = await self.control.create_room(
+                data.get("title", "Meeting"),
+                data.get("password"),
+                require_approval=bool(data.get("require_approval", False)),
+                room_id=data.get("room_id"),
+                max_participants=data.get("max_participants"),
+                allow_host_controls=bool(data.get("allow_host_controls", True)),
+            )
             await websocket.send(json.dumps({
                 "type": "action_response",
                 "action": "create_room",
@@ -218,27 +287,44 @@ class LocalMediaAgent:
         elif action == "join_room":
             room_id_str = str(data.get("room_id", ""))
             password = data.get("password")
-            resp = await self.control.join_room(room_id_str, password)
-            success = resp["payload"].get("status") == "OK"
+            audio_muted = bool(data.get("audio_muted", False))
+            video_muted = bool(data.get("video_muted", False))
+            exchange = X25519KeyExchange()
+            resp = await self.control.join_room(
+                room_id_str, password, audio_muted=audio_muted, video_muted=video_muted,
+                media_public_key=base64.b64encode(exchange.public_bytes).decode("ascii"),
+            )
+            status = resp["payload"].get("status")
+            success = status in ("OK", "WAITING_APPROVAL")
 
-            if success:
+            if status == "OK":
+                if self.udp_client:
+                    await self._teardown_media_session()
+                self._pending_join_exchange = None
+                self._pending_join_room_id = None
+                self.is_audio_muted = audio_muted
+                self.is_video_muted = video_muted
                 import zlib
-                import hashlib
                 # Derive deterministic 32-bit numeric room ID for consistent UDP relay routing
                 self.numeric_room_id = zlib.crc32(room_id_str.encode("utf-8")) & 0xFFFFFFFF
-                if not self.numeric_sender_id:
-                    uid = resp["payload"].get("participant", {}).get("user_id") or self.control.user_id or "user"
-                    self.numeric_sender_id = zlib.crc32(uid.encode("utf-8")) & 0xFFFFFFFF
-                    if not self.numeric_sender_id:
-                        self.numeric_sender_id = 1
-
-                for p in resp["payload"].get("room", {}).get("participants", []):
-                    if isinstance(p, dict) and "user_id" in p:
-                        p["numeric_id"] = zlib.crc32(p["user_id"].encode("utf-8")) & 0xFFFFFFFF
-
-                # Shared deterministic 32-byte AES-256 room key derived from room ID
-                room_key = hashlib.sha256(f"cns_room_key_{room_id_str}".encode("utf-8")).digest()
-                await self._setup_media_session(self.numeric_room_id, self.numeric_sender_id, room_key)
+                response = resp["payload"]
+                self.numeric_sender_id = response["participant"]["numeric_id"]
+                self._media_exchange = exchange
+                self._media_room_id = room_id_str
+                room_key = self._unwrap_media_key(response)
+                await self._setup_media_session(
+                    self.numeric_room_id, self.numeric_sender_id, room_key, response["media_epoch"]
+                )
+                for field in ("wrapped_media_key", "media_server_public_key"):
+                    response.pop(field)
+            elif status == "WAITING_APPROVAL":
+                self.is_audio_muted = audio_muted
+                self.is_video_muted = video_muted
+                self._pending_join_exchange = exchange
+                self._pending_join_room_id = room_id_str
+            else:
+                self._pending_join_exchange = None
+                self._pending_join_room_id = None
 
             await websocket.send(json.dumps({
                 "type": "action_response",
@@ -247,12 +333,30 @@ class LocalMediaAgent:
                 "data": resp["payload"],
             }))
 
-        elif action == "leave_room":
-            await self._teardown_media_session()
-            await self.control.leave_room()
+        elif action == "cancel_join_request":
+            target_room = data.get("room_id") or self._pending_join_room_id
+            self._pending_join_exchange = None
+            self._pending_join_room_id = None
+            if target_room and self.tcp_client.is_connected:
+                await self.control.cancel_join_request(str(target_room))
             await websocket.send(json.dumps({
                 "type": "action_response",
-                "action": "leave_room",
+                "action": "cancel_join_request",
+                "success": True,
+            }))
+
+        elif action in ("leave_room", "logout"):
+            if self._pending_join_room_id and self.tcp_client.is_connected:
+                await self.control.cancel_join_request(self._pending_join_room_id)
+            self._pending_join_exchange = None
+            self._pending_join_room_id = None
+            await self._teardown_media_session()
+            await self.control.leave_room()
+            if action == "logout":
+                self._account_browser = None
+            await websocket.send(json.dumps({
+                "type": "action_response",
+                "action": action,
                 "success": True,
             }))
 
@@ -260,8 +364,10 @@ class LocalMediaAgent:
             self.is_audio_muted = bool(data.get("muted", not self.is_audio_muted))
             if self.is_audio_muted:
                 self.audio_capture.pause()
-            else:
+            elif self.udp_client:
                 self.audio_capture.resume()
+                if not self.audio_capture.is_running:
+                    self.audio_capture.start()
             if self.tcp_client.is_connected and self.control.current_room_id:
                 try:
                     await self.control.update_mute_state(self.is_audio_muted, self.is_video_muted)
@@ -269,6 +375,7 @@ class LocalMediaAgent:
                     logger.debug(f"[!] Could not send mute update: {e}")
             await websocket.send(json.dumps({
                 "type": "mute_state_updated",
+                "action": action,
                 "audio_muted": self.is_audio_muted,
                 "video_muted": self.is_video_muted,
             }))
@@ -276,9 +383,12 @@ class LocalMediaAgent:
         elif action == "toggle_video":
             self.is_video_muted = bool(data.get("muted", not self.is_video_muted))
             if self.is_video_muted:
-                self.video_capture.pause()
-            else:
-                self.video_capture.resume()
+                self.video_capture.stop()
+            elif self.udp_client:
+                if self.video_capture.is_running:
+                    self.video_capture.resume()
+                else:
+                    self.video_capture.start()
             if self.tcp_client.is_connected and self.control.current_room_id:
                 try:
                     await self.control.update_mute_state(self.is_audio_muted, self.is_video_muted)
@@ -286,6 +396,7 @@ class LocalMediaAgent:
                     logger.debug(f"[!] Could not send mute update: {e}")
             await websocket.send(json.dumps({
                 "type": "mute_state_updated",
+                "action": action,
                 "audio_muted": self.is_audio_muted,
                 "video_muted": self.is_video_muted,
             }))
@@ -339,9 +450,12 @@ class LocalMediaAgent:
             logger.info("[*] Browser camera capture ended; DirectShow hardware camera active.")
 
         elif action == "host_kick":
-            target = data.get("target_user_id", "")
-            if target:
-                await self.control.kick_participant(target)
+            target = data.get("target_user_id")
+            target_numeric = data.get("target_numeric_id")
+            if not self.control.current_room_id or (not target and target_numeric is None):
+                await self._send_browser_error(websocket, "host_kick", "Cannot identify participant to remove.")
+                return
+            await self.control.kick_participant(target or "", target_numeric_id=target_numeric)
             await websocket.send(json.dumps({
                 "type": "action_response",
                 "action": "host_kick",
@@ -350,9 +464,25 @@ class LocalMediaAgent:
 
         elif action == "host_end_room":
             await self.control.end_room()
+            await self._teardown_media_session()
+            self.control.current_room_id = None
+            self.control.is_host = False
             await websocket.send(json.dumps({
                 "type": "action_response",
                 "action": "host_end_room",
+                "success": True,
+            }))
+
+        elif action == "host_approve_join":
+            target = data.get("target_user_id", "")
+            approved = bool(data.get("approved", False))
+            if not self.control.current_room_id or not target:
+                await self._send_browser_error(websocket, "host_approve_join", "Cannot identify candidate.")
+                return
+            await self.control.approve_join(target, approved)
+            await websocket.send(json.dumps({
+                "type": "action_response",
+                "action": "host_approve_join",
                 "success": True,
             }))
 
@@ -367,11 +497,17 @@ class LocalMediaAgent:
     # Media Session Setup & Teardown
     # ----------------------------------------------------------------------
 
-    async def _setup_media_session(self, room_id: int, sender_id: int, room_key: bytes) -> None:
+    def _unwrap_media_key(self, payload: dict) -> bytes:
+        return self._media_exchange.unwrap_room_key(
+            base64.b64decode(payload["media_server_public_key"], validate=True),
+            base64.b64decode(payload["wrapped_media_key"], validate=True),
+        )
+
+    async def _setup_media_session(self, room_id: int, sender_id: int, room_key: bytes, epoch: int = 1) -> None:
         """Initializes UDP client, crypto engine, and starts audio/video loops."""
         logger.info(f"[+] Initializing media session for Room {room_id}, Sender {sender_id}")
 
-        self.crypto_engine = MediaCryptoEngine(sender_id=sender_id, room_key=room_key)
+        self.crypto_engine = MediaCryptoEngine(sender_id=sender_id, room_key=room_key, epoch=epoch)
         self.udp_client = AsyncUDPClient(
             relay_host=self.udp_relay_host,
             relay_port=self.udp_relay_port,
@@ -388,18 +524,19 @@ class LocalMediaAgent:
         self.udp_client.register_stream_listener(STREAM_TYPE_SCREEN, self._on_udp_screen_received)
 
         # Start local capture & playback
-        if not self.audio_capture.is_running:
-            self.audio_capture.start()
-        else:
+        if not self.is_audio_muted:
             self.audio_capture.resume()
+            if not self.audio_capture.is_running:
+                self.audio_capture.start()
 
         if not self.audio_playback.is_running:
             self.audio_playback.start()
 
-        if not self.video_capture.is_running:
-            self.video_capture.start()
-        else:
-            self.video_capture.resume()
+        if not self.is_video_muted:
+            if not self.video_capture.is_running:
+                self.video_capture.start()
+            else:
+                self.video_capture.resume()
 
     async def _teardown_media_session(self) -> None:
         """Halts all media streams and resets UDP client."""
@@ -411,16 +548,17 @@ class LocalMediaAgent:
             self.udp_client.close()
             self.udp_client = None
         self.crypto_engine = None
+        self._media_exchange = None
+        self._media_room_id = None
 
     # ----------------------------------------------------------------------
     # Real-Time Media Callbacks (Audio & Video)
     # ----------------------------------------------------------------------
 
-    def _on_captured_audio_frame(self, pcm_bytes: bytes) -> None:
-        """Callback from AudioCapture thread: compress via mu-law and send over UDP."""
+    def _on_captured_audio_frame(self, mulaw_data: bytes) -> None:
+        """Forward the mu-law frame produced by AudioCapture over UDP."""
         if self.is_audio_muted or not self.udp_client:
             return
-        mulaw_data = AudioCodec.pcm_to_mulaw(pcm_bytes)
         try:
             self.udp_client.send_media(STREAM_TYPE_AUDIO, mulaw_data)
         except Exception as e:
@@ -509,18 +647,52 @@ class LocalMediaAgent:
         if mtype == MSG_CHAT:
             await self.bridge.send_event("chat_message", payload)
 
+        elif mtype == MSG_JOIN_APPROVAL_REQUEST:
+            await self.bridge.send_event("join_approval_request", payload)
+
+        elif mtype == MSG_ROOM_STATE and payload.get("status") == "MEDIA_KEY_UPDATED":
+            if (msg.get("room_id") == self._media_room_id and self.crypto_engine
+                    and payload["media_epoch"] > self.crypto_engine.epoch):
+                self.crypto_engine.set_room_key(
+                    self._unwrap_media_key(payload), payload["media_epoch"], grace_period_seconds=0,
+                )
+        elif mtype == MSG_ROOM_STATE and payload.get("status") == "PENDING_LIST_UPDATED":
+            await self.bridge.send_event("pending_list_updated", payload)
+        elif mtype == MSG_ROOM_STATE and payload.get("status") == "JOIN_APPROVED":
+            room_id_str = str(msg.get("room_id") or "")
+            if room_id_str == self._pending_join_room_id and self._pending_join_exchange is not None:
+                if self.udp_client:
+                    await self._teardown_media_session()
+                import zlib
+                self.numeric_room_id = zlib.crc32(room_id_str.encode("utf-8")) & 0xFFFFFFFF
+                self.numeric_sender_id = payload["participant"]["numeric_id"]
+                self._media_exchange = self._pending_join_exchange
+                self._media_room_id = room_id_str
+                self._pending_join_exchange = None
+                self._pending_join_room_id = None
+                self.control.current_room_id = room_id_str
+                self.control.is_host = bool(payload.get("participant", {}).get("is_host", False))
+                room_key = self._unwrap_media_key(payload)
+                await self._setup_media_session(
+                    self.numeric_room_id, self.numeric_sender_id, room_key, payload["media_epoch"]
+                )
+                for field in ("wrapped_media_key", "media_server_public_key"):
+                    payload.pop(field, None)
+                await self.bridge.send_event("join_approved", payload)
+        elif mtype == MSG_ROOM_STATE and payload.get("status") == "JOIN_DECLINED":
+            self._pending_join_exchange = None
+            self._pending_join_room_id = None
+            await self.bridge.send_event("join_declined", payload)
+        elif mtype == MSG_ROOM_STATE and payload.get("status") == "ROOM_ENDED":
+            await self._handle_room_ended()
+        elif mtype == MSG_ERROR:
+            if payload.get("error") == "KICKED_BY_HOST":
+                await self._handle_kicked()
+            else:
+                await self.bridge.send_event("server_error", payload)
         elif mtype in (MSG_PARTICIPANT_JOINED, MSG_PARTICIPANT_LEFT, MSG_ROOM_STATE, MSG_MUTE_STATE):
-            import zlib
-            if "user_id" in payload and payload["user_id"]:
-                payload["numeric_id"] = zlib.crc32(payload["user_id"].encode("utf-8")) & 0xFFFFFFFF
-            if "participant" in payload and isinstance(payload["participant"], dict):
-                uid = payload["participant"].get("user_id", "")
-                if uid:
-                    payload["participant"]["numeric_id"] = zlib.crc32(uid.encode("utf-8")) & 0xFFFFFFFF
-            if "participants" in payload and isinstance(payload["participants"], list):
-                for p in payload["participants"]:
-                    if isinstance(p, dict) and "user_id" in p:
-                        p["numeric_id"] = zlib.crc32(p["user_id"].encode("utf-8")) & 0xFFFFFFFF
+            if mtype == MSG_PARTICIPANT_LEFT and payload.get("host_user_id"):
+                self.control.is_host = payload["host_user_id"] == self.control.user_id
             await self.bridge.send_event(mtype.lower(), payload)
 
         elif mtype == MSG_HOST_KICK:
@@ -533,12 +705,16 @@ class LocalMediaAgent:
     async def _handle_kicked(self) -> None:
         await self._teardown_media_session()
         self.control.current_room_id = None
+        self.control.is_host = False
         await self.bridge.send_event("kicked", {"message": "You were removed from the room by the host."})
 
     async def _handle_room_ended(self) -> None:
+        was_in_room = self.control.current_room_id is not None
         await self._teardown_media_session()
         self.control.current_room_id = None
-        await self.bridge.send_event("room_ended", {"message": "The meeting was ended by the host."})
+        self.control.is_host = False
+        if was_in_room:
+            await self.bridge.send_event("room_ended", {"message": "The meeting was ended by the host."})
 
     # ----------------------------------------------------------------------
     # Periodic Network Stats Loop

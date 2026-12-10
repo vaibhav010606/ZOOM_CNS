@@ -41,7 +41,7 @@ class WebSocketBridgeClient {
       this.bridgeToken = "dev_token_123";
     }
     this.listeners = new Map();
-    this.pendingRequests = new Map(); // action -> { resolve, reject }
+    this.pendingRequests = new Map(); // action -> { resolve }
     this.reconnectTimer = null;
     this.reconnectIntervalMs = 2500;
   }
@@ -93,7 +93,7 @@ class WebSocketBridgeClient {
     }
 
     console.log(`[WSBridge] Connecting to ${this.url}...`);
-    this.emit("status_change", { status: "connecting", message: "Connecting to agent..." });
+    this.emit("status_change", { status: "connecting", message: "Connecting bridge" });
 
     try {
       this.ws = new WebSocket(this.url);
@@ -125,7 +125,7 @@ class WebSocketBridgeClient {
       this.isAuthenticated = false;
       this.emit("status_change", {
         status: "disconnected",
-        message: event.code === 1008 ? "Bridge Auth Rejected (Invalid Token)" : "Bridge Disconnected"
+        message: event.code === 1008 ? "Bridge token rejected" : "Bridge offline"
       });
       this._scheduleReconnect();
     };
@@ -154,14 +154,14 @@ class WebSocketBridgeClient {
     if (type === "auth_ok") {
       this.isAuthenticated = true;
       console.log("[WSBridge] Authenticated successfully with local agent.");
-      this.emit("status_change", { status: "connected", message: "Bridge Connected" });
+      this.emit("status_change", { status: "connected", message: "Bridge connected" });
       this.emit("authenticated", msg);
       return;
     }
 
     if (type === "auth_error") {
       this.isAuthenticated = false;
-      this.emit("status_change", { status: "auth_error", message: msg.message || "Auth Failed" });
+      this.emit("status_change", { status: "auth_error", message: msg.message || "Bridge auth failed" });
       return;
     }
 
@@ -194,27 +194,27 @@ class WebSocketBridgeClient {
 
     // 4. Server Broadcast Events
     if (type === "chat_message") {
-      this.emit("chat_message", msg.payload);
+      this.emit("chat_message", msg.payload || msg);
       return;
     }
 
     if (type === "participant_joined") {
-      this.emit("participant_joined", msg.payload);
+      this.emit("participant_joined", msg.payload || msg);
       return;
     }
 
     if (type === "participant_left") {
-      this.emit("participant_left", msg.payload);
+      this.emit("participant_left", msg.payload || msg);
       return;
     }
 
     if (type === "room_state") {
-      this.emit("room_state", msg.payload);
+      this.emit("room_state", msg.payload || msg);
       return;
     }
 
-    if (type === "peer_mute_state") {
-      this.emit("peer_mute_state", msg.payload);
+    if (type === "peer_mute_state" || type === "mute_state") {
+      this.emit("peer_mute_state", msg.payload || msg);
       return;
     }
 
@@ -224,6 +224,11 @@ class WebSocketBridgeClient {
     }
 
     if (type === "mute_state_updated") {
+      const request = this.pendingRequests.get(msg.action);
+      if (request) {
+        this.pendingRequests.delete(msg.action);
+        request.resolve(msg);
+      }
       this.emit("mute_state_updated", msg);
       return;
     }
@@ -235,6 +240,26 @@ class WebSocketBridgeClient {
 
     if (type === "room_ended") {
       this.emit("room_ended", msg.message);
+      return;
+    }
+
+    if (type === "join_approval_request") {
+      this.emit("join_approval_request", msg.payload || msg);
+      return;
+    }
+
+    if (type === "pending_list_updated") {
+      this.emit("pending_list_updated", msg.payload || msg);
+      return;
+    }
+
+    if (type === "join_approved") {
+      this.emit("join_approved", msg.payload || msg);
+      return;
+    }
+
+    if (type === "join_declined") {
+      this.emit("join_declined", msg.payload || msg);
       return;
     }
 
@@ -254,35 +279,32 @@ class WebSocketBridgeClient {
         return reject(new Error("WebSocket is not connected to local media agent."));
       }
 
-      this.pendingRequests.set(action, { resolve, reject });
-
-      const payload = {
-        action: action,
-        ...data,
-      };
-
-      this.ws.send(JSON.stringify(payload));
-
-      // 6 second timeout guard
-      setTimeout(() => {
-        if (this.pendingRequests.has(action)) {
+      const request = { resolve: (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      } };
+      this.pendingRequests.set(action, request);
+      const timer = setTimeout(() => {
+        if (this.pendingRequests.get(action) === request) {
           this.pendingRequests.delete(action);
-          reject(new Error(`Timed out waiting for response to '${action}'`));
         }
+        reject(new Error(`Timed out waiting for response to '${action}'`));
       }, 6000);
+      this.sendMediaEvent(action, data);
     });
+  }
+
+  sendMediaEvent(action, data = {}) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ action, ...data }));
+    }
   }
 
   /**
    * Send screen share Base64 JPEG frame without awaiting correlated response.
    */
   sendScreenFrame(base64Data) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({
-        action: "send_screen_frame",
-        frame_data: base64Data,
-      }));
-    }
+    this.sendMediaEvent("send_screen_frame", { frame_data: base64Data });
   }
 }
 

@@ -77,6 +77,15 @@ class Database:
         self, room_id: str, title: str, host_id: str, password_hash: Optional[str] = None
     ) -> MeetingModel:
         with self.get_session() as session:
+            existing = session.query(MeetingModel).filter(MeetingModel.room_id == room_id).first()
+            if existing:
+                existing.title = title
+                existing.host_id = host_id
+                existing.password_hash = password_hash
+                existing.is_active = True
+                session.commit()
+                session.refresh(existing)
+                return existing
             meeting = MeetingModel(
                 room_id=room_id,
                 title=title,

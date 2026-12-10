@@ -38,6 +38,7 @@ def generate_dev_certs(cert_dir: str = "certificates"):
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Computer Networks Lab"),
     ])
     now = datetime.datetime.now(datetime.timezone.utc)
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -63,6 +64,11 @@ def generate_dev_certs(cert_dir: str = "certificates"):
                 decipher_only=False,
             ),
             critical=True,
+        )
+        .add_extension(ca_ski, critical=False)
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),
+            critical=False,
         )
         .sign(ca_key, hashes.SHA256())
     )
@@ -99,7 +105,29 @@ def generate_dev_certs(cert_dir: str = "certificates"):
             critical=True,
         )
         .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=True,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=False,
+                crl_sign=False,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .add_extension(
             x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]),
+            critical=False,
+        )
+        .add_extension(
+            x509.SubjectKeyIdentifier.from_public_key(server_key.public_key()),
+            critical=False,
+        )
+        .add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski),
             critical=False,
         )
         .sign(ca_key, hashes.SHA256())

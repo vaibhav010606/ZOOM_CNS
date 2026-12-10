@@ -21,6 +21,8 @@ class Participant:
         self.username = username
         self.session_id = session_id
         self.is_host = is_host
+        self.numeric_id = None
+        self.media_public_key: Optional[bytes] = None
         self.audio_muted = False
         self.video_muted = False
         self.screen_sharing = False
@@ -32,6 +34,7 @@ class Participant:
     def to_dict(self) -> dict:
         return {
             "user_id": self.user_id,
+            "numeric_id": self.numeric_id,
             "username": self.username,
             "is_host": self.is_host,
             "audio_muted": self.audio_muted,

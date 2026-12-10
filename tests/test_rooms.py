@@ -122,3 +122,102 @@ async def test_end_to_end_rooms_and_auth(tmp_path):
         for c in clients:
             await c.disconnect()
         await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_custom_room_code_capacity_and_host_controls_options(tmp_path):
+    """Verify host room creation options: custom room_id, max_participants <= 4, and allow_host_controls."""
+    db_path = tmp_path / "test_room_opts.db"
+    db = Database(f"sqlite:///{db_path}")
+    room_mgr = RoomManager()
+    server = AsyncTCPServer(host="127.0.0.1", port=0)
+    ControlHandler(server=server, database=db, room_manager=room_mgr)
+    await server.start()
+    assigned_port = server._server.sockets[0].getsockname()[1]
+
+    clients = []
+
+    async def spawn_user(username: str):
+        tcp_c = AsyncTCPClient(
+            server_host="127.0.0.1",
+            server_port=assigned_port,
+            ca_cert_path="certificates/ca.crt",
+            check_hostname=False,
+        )
+        await tcp_c.connect()
+        clients.append(tcp_c)
+        ctrl = ClientControlHandler(tcp_c)
+        await ctrl.register(username, "Pass12345!")
+        login = await ctrl.login(username, "Pass12345!")
+        assert login["payload"]["status"] == "OK"
+        return ctrl
+
+    try:
+        host = await spawn_user("opts_host")
+        guest1 = await spawn_user("opts_g1")
+        guest2 = await spawn_user("opts_g2")
+
+        # Exceeding MAX_ROOM_PARTICIPANTS (4) is rejected
+        bad_cap = await host.create_room("Too Big", room_id="cap-bad", max_participants=5)
+        assert bad_cap["payload"]["status"] == "ERROR"
+
+        # Valid custom code, max_participants=2, allow_host_controls=False
+        created = await host.create_room(
+            "Pair Sync",
+            room_id="custom-pair-01",
+            max_participants=2,
+            allow_host_controls=False,
+        )
+        assert created["payload"]["status"] == "OK"
+        assert created["payload"]["room_id"] == "custom-pair-01"
+        assert created["payload"]["max_participants"] == 2
+        assert created["payload"]["allow_host_controls"] is False
+
+        # Duplicate active custom room code is rejected
+        dup = await guest1.create_room("Dup Sync", room_id="custom-pair-01")
+        assert dup["payload"]["status"] == "ERROR"
+
+        assert (await host.join_room("custom-pair-01"))["payload"]["status"] == "OK"
+        assert (await guest1.join_room("custom-pair-01"))["payload"]["status"] == "OK"
+
+        # 3rd user rejected because custom limit is 2
+        third = await guest2.join_room("custom-pair-01")
+        assert third["payload"]["status"] == "ERROR"
+        assert third["payload"]["reason"] == "ROOM_FULL"
+
+        # Host controls (Kick & End for all) rejected when allow_host_controls=False
+        errors = []
+        loop = asyncio.get_running_loop()
+        got_two = loop.create_future()
+
+        async def on_host_err(msg):
+            if msg.get("message_type") == "ERROR":
+                errors.append(msg["payload"].get("error"))
+                if len(errors) >= 2 and not got_two.done():
+                    got_two.set_result(True)
+
+        host.client.set_message_handler(on_host_err)
+        await host.kick_participant(guest1.user_id)
+        await host.end_room()
+        await asyncio.wait_for(got_two, timeout=2.0)
+        assert errors == ["PERMISSION_DENIED", "PERMISSION_DENIED"]
+        assert room_mgr.get_room("custom-pair-01") is not None
+
+        # Reusing a custom room_id after its previous meeting ended cleanly updates DB row
+        await guest1.leave_room()
+        await host.leave_room()
+        await asyncio.sleep(0.05)
+
+        ended_first = await host.create_room("Reusable", room_id="reuse-room-01", max_participants=3)
+        assert ended_first["payload"]["status"] == "OK"
+        assert (await host.join_room("reuse-room-01"))["payload"]["status"] == "OK"
+        await host.end_room()
+        await asyncio.sleep(0.05)
+
+        reused = await host.create_room("Reusable 2", room_id="reuse-room-01", max_participants=4)
+        assert reused["payload"]["status"] == "OK"
+        assert reused["payload"]["max_participants"] == 4
+    finally:
+        for c in clients:
+            await c.disconnect()
+        await server.stop()

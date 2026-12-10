@@ -24,6 +24,8 @@ def create_client_ssl_context(
     context.minimum_version = min_version
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = check_hostname
+    if hasattr(ssl, "VERIFY_X509_STRICT"):
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
 
     # Load the custom development Root CA
     context.load_verify_locations(cafile=str(ca_file))
