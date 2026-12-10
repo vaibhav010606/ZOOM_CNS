@@ -10,7 +10,7 @@ echo "=========================================================="
 
 # 1. Update OS packages and install Python 3, pip, venv, and build tools
 sudo apt-get update
-sudo apt-get install -y python3 python3-pip python3-venv ufw git curl libssl-dev
+sudo apt-get install -y python3 python3-pip python3-venv ufw git curl libssl-dev libgl1 libglib2.0-0
 
 # 2. Create system user for CNS service
 if ! id -u cns >/dev/null 2>&1; then

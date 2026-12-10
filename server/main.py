@@ -11,6 +11,7 @@ import signal
 import sys
 from server.control.tcp_server import AsyncTCPServer
 from server.control.message_handler import ControlHandler
+from server.config import SUPABASE_URL, SUPABASE_SECRET_KEY, SUPABASE_PUBLISHABLE_KEY
 from server.database.db import Database
 from server.rooms.room_manager import RoomManager
 from server.media.udp_relay import UDPRelayServer
@@ -63,6 +64,7 @@ class CentralServerDaemon:
         self.tcp_server = AsyncTCPServer(host=self.tcp_host, port=self.tcp_port, ssl_context=ssl_ctx)
         self.udp_relay = UDPRelayServer(host=self.udp_host, port=self.udp_port)
         self.handler = ControlHandler(
+            use_supabase_auth=bool(SUPABASE_URL and SUPABASE_SECRET_KEY and SUPABASE_PUBLISHABLE_KEY),
             server=self.tcp_server,
             database=self.db,
             room_manager=self.room_mgr,

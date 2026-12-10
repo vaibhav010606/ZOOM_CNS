@@ -5,31 +5,46 @@
 
 class WebSocketBridgeClient {
   constructor(url = null) {
+    this.gatewayMode = "local";
     if (!url) {
       let host = "127.0.0.1";
       let port = "8765";
       let scheme = "ws";
+      let explicitUrl = null;
       try {
         if (typeof window !== "undefined" && window.location) {
-          if (window.location.protocol === "https:") {
-            scheme = "wss";
-          }
-          if (window.location.hostname && window.location.hostname !== "localhost") {
-            host = window.location.hostname;
-          }
-          if (window.location.search) {
-            const params = new URLSearchParams(window.location.search);
-            port = params.get("ws_port") || params.get("port") || port;
-            host = params.get("ws_host") || params.get("host") || host;
-            if (params.get("scheme")) {
-              scheme = params.get("scheme");
+          const params = window.location.search ? new URLSearchParams(window.location.search) : null;
+          explicitUrl = params ? params.get("ws_url") : null;
+          const hasHostOverride = Boolean(params && (params.get("ws_host") || params.get("host")));
+          const locHost = window.location.hostname || "";
+          const isLocalOrigin = !locHost || locHost === "localhost" || locHost === "127.0.0.1" || locHost === "::1";
+
+          if (explicitUrl) {
+            this.url = explicitUrl;
+          } else if (!isLocalOrigin && !hasHostOverride && window.CNSAAT_CONFIG && window.CNSAAT_CONFIG.gatewayUrl) {
+            this.url = window.CNSAAT_CONFIG.gatewayUrl;
+          } else {
+            if (window.location.protocol === "https:") {
+              scheme = "wss";
+            }
+            if (!isLocalOrigin) {
+              host = locHost;
+            }
+            if (params) {
+              port = params.get("ws_port") || params.get("port") || port;
+              host = params.get("ws_host") || params.get("host") || host;
+              if (params.get("scheme")) {
+                scheme = params.get("scheme");
+              }
             }
           }
         }
       } catch (e) {
         // Fallback to default
       }
-      this.url = `${scheme}://${host}:${port}`;
+      if (!this.url) {
+        this.url = `${scheme}://${host}:${port}`;
+      }
     } else {
       this.url = url;
     }
@@ -153,8 +168,10 @@ class WebSocketBridgeClient {
     // 1. Auth Handshake Responses
     if (type === "auth_ok") {
       this.isAuthenticated = true;
-      console.log("[WSBridge] Authenticated successfully with local agent.");
-      this.emit("status_change", { status: "connected", message: "Bridge connected" });
+      this.gatewayMode = msg.mode || "local";
+      const label = this.gatewayMode === "browser_gateway" ? "Cloud connected" : "Bridge connected";
+      console.log(`[WSBridge] Authenticated successfully (${this.gatewayMode}).`);
+      this.emit("status_change", { status: "connected", message: label });
       this.emit("authenticated", msg);
       return;
     }
@@ -188,6 +205,15 @@ class WebSocketBridgeClient {
         senderId: msg.sender_id,
         streamType: msg.stream_type,
         frameData: msg.frame_data,
+      });
+      return;
+    }
+
+    if (type === "remote_audio_frame") {
+      this.emit("remote_audio_frame", {
+        senderId: msg.sender_id,
+        sampleRate: msg.sample_rate || 48000,
+        audioData: msg.audio_data,
       });
       return;
     }

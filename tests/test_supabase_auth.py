@@ -10,14 +10,20 @@ Verifies:
 import time
 import uuid
 import pytest
+from server import config
 from server.security import supabase_auth
 from server.security.token_manager import TokenManager
 
 
 def test_supabase_auth_end_to_end():
     """Verify live registration, login, and JWT validation against Supabase."""
+    required = ("SUPABASE_URL", "SUPABASE_SECRET_KEY", "SUPABASE_PUBLISHABLE_KEY")
+    missing = [name for name in required if not getattr(config, name)]
+    if len(missing) == len(required):
+        pytest.skip("Live Supabase Auth requires " + ", ".join(required))
+    assert not missing, "Incomplete Supabase configuration. Missing " + ", ".join(missing)
     unique_user = f"user_{uuid.uuid4().hex[:8]}"
-    unique_pass = "TestSupabase123!"
+    unique_pass = f"Test-{uuid.uuid4().hex}!1aA"
 
     # 1. Register user
     reg_ok, reg_msg, user_id = supabase_auth.register_user(unique_user, unique_pass)

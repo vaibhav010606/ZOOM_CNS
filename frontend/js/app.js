@@ -204,6 +204,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (targetId !== "view-call" && viewCall.classList.contains("active")) {
       stopBrowserCameraCapture();
+      window.browserAudio?.stopCapture();
+      window.browserAudio?.resetPlayback();
       window.screenShareManager.stop();
       state.currentRoom = null;
       state.peers.clear();
@@ -708,6 +710,10 @@ document.addEventListener("DOMContentLoaded", () => {
     callTitleDisplay.focus();
     showNotification(`Connected to ${title}`);
     if (!state.isVideoMuted) startBrowserCameraCapture(cameraStream);
+    if (window.bridgeClient.gatewayMode === "browser_gateway") {
+      window.browserAudio?.ensurePlaybackContext();
+      if (!state.isAudioMuted) window.browserAudio?.startCapture();
+    }
   }
 
   btnCopyInvite.addEventListener("click", () => {
@@ -805,6 +811,11 @@ document.addEventListener("DOMContentLoaded", () => {
     if (peerSlot.canvas && peerSlot.canvas.classList.contains("hidden")) {
       peerSlot.canvas.classList.remove("hidden");
     }
+  });
+
+  window.bridgeClient.on("remote_audio_frame", ({ senderId, sampleRate, audioData }) => {
+    if (!state.currentRoom || String(senderId) === String(state.currentUser?.numericId)) return;
+    window.browserAudio?.playRemoteAudio(senderId, sampleRate, audioData);
   });
 
   function renderBase64ToCanvas(base64Url, canvas) {
@@ -971,6 +982,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (action === "toggle_video" && state.currentRoom) {
         if (muted) stopBrowserCameraCapture();
         else startBrowserCameraCapture();
+      }
+      if (action === "toggle_audio" && state.currentRoom && window.bridgeClient.gatewayMode === "browser_gateway") {
+        if (muted) window.browserAudio?.stopCapture();
+        else window.browserAudio?.startCapture();
       }
       updateMediaControls();
     } catch (e) {

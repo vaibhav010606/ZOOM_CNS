@@ -1,0 +1,23 @@
+[Unit]
+Description=CNS Browser WebSocket Gateway
+After=network.target cns_server.service
+Requires=cns_server.service
+
+[Service]
+Type=simple
+User=cns
+Group=cns
+WorkingDirectory=/opt/cns_aat
+Environment="PYTHONPATH=/opt/cns_aat"
+ExecStart=/opt/cns_aat/venv/bin/python -u server/browser_gateway.py --ws-host 127.0.0.1 --ws-port 8765 --tcp-host 127.0.0.1 --tcp-port 8443 --udp-host 127.0.0.1 --udp-port 9000 --ca-cert certificates/ca.crt
+Restart=always
+RestartSec=3s
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

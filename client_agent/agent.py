@@ -55,6 +55,24 @@ from websockets.protocol import State
 logger = logging.getLogger("local_media_agent")
 
 
+class _NoOpMediaDevice:
+    """Stub media device used in headless browser-gateway mode."""
+
+    is_running = False
+
+    def start(self) -> None:
+        return None
+
+    def stop(self) -> None:
+        return None
+
+    def pause(self) -> None:
+        return None
+
+    def resume(self) -> None:
+        return None
+
+
 class LocalMediaAgent:
     """
     Local media daemon orchestrating real-time networking and local media devices.
@@ -78,15 +96,18 @@ class LocalMediaAgent:
         check_hostname: Optional[bool] = None,
         ws_ssl_cert: Optional[str] = None,
         ws_ssl_key: Optional[str] = None,
+        headless: bool = False,
+        bridge: Optional[Any] = None,
     ):
         self.tcp_host = tcp_host
         self.tcp_port = tcp_port
         self.ca_cert_path = ca_cert_path
         self.udp_relay_host = udp_relay_host
         self.udp_relay_port = udp_relay_port
+        self.headless = headless
 
-        # 1. Localhost WebSocket Bridge
-        self.bridge = LocalWebSocketBridge(
+        # 1. WebSocket Bridge (local daemon server or injected per-tab gateway adapter)
+        self.bridge = bridge or LocalWebSocketBridge(
             host=ws_host,
             port=ws_port,
             bridge_token=bridge_token,
@@ -115,22 +136,26 @@ class LocalMediaAgent:
         self._pending_join_room_id: Optional[str] = None
         self.udp_client: Optional[AsyncUDPClient] = None
 
-        # 4. Audio Subsystems
-        self.jitter_buffer = JitterBuffer()
-        self.audio_capture = AudioCapture(on_frame_callback=self._on_captured_audio_frame)
-        self.audio_playback = AudioPlayback(jitter_buffer=self.jitter_buffer)
-
-        # 5. Video Subsystems
+        # 4. Audio & Video Subsystems
         self.video_fps = video_fps
         self.video_width = video_width
         self.video_height = video_height
-        self.video_capture = VideoCapture(
-            device_index=video_device_index,
-            fps=video_fps,
-            width=video_width,
-            height=video_height,
-            on_frame_callback=self._on_captured_video_frame,
-        )
+        if self.headless:
+            self.jitter_buffer = None
+            self.audio_capture = _NoOpMediaDevice()
+            self.audio_playback = _NoOpMediaDevice()
+            self.video_capture = _NoOpMediaDevice()
+        else:
+            self.jitter_buffer = JitterBuffer()
+            self.audio_capture = AudioCapture(on_frame_callback=self._on_captured_audio_frame)
+            self.audio_playback = AudioPlayback(jitter_buffer=self.jitter_buffer)
+            self.video_capture = VideoCapture(
+                device_index=video_device_index,
+                fps=video_fps,
+                width=video_width,
+                height=video_height,
+                on_frame_callback=self._on_captured_video_frame,
+            )
 
         # State flags
         self.numeric_sender_id: int = 0
@@ -174,6 +199,17 @@ class LocalMediaAgent:
         self.audio_playback.stop()
         self.video_capture.stop()
 
+        if self.headless and self._pending_join_room_id and self.tcp_client.is_connected:
+            try:
+                await self.control.cancel_join_request(self._pending_join_room_id)
+            except Exception:
+                pass
+        if self.headless and self.control.current_room_id and self.tcp_client.is_connected:
+            try:
+                await self.control.leave_room()
+            except Exception:
+                pass
+
         if self.udp_client:
             self.udp_client.close()
             self.udp_client = None
@@ -206,14 +242,14 @@ class LocalMediaAgent:
 
             standalone_media_action = self._account_browser is None and action in (
                 "toggle_audio", "toggle_video", "send_camera_frame",
-                "send_screen_frame", "stop_browser_camera", "get_stats",
+                "send_screen_frame", "send_audio_frame", "stop_browser_camera", "get_stats",
             )
             if (
                 action not in ("login", "register")
                 and websocket is not self._account_browser
                 and not standalone_media_action
             ):
-                if action not in ("send_camera_frame", "send_screen_frame", "stop_browser_camera"):
+                if action not in ("send_camera_frame", "send_screen_frame", "send_audio_frame", "stop_browser_camera"):
                     await self._send_browser_error(websocket, action, "Sign in again in this tab.")
                 return
 
@@ -449,6 +485,18 @@ class LocalMediaAgent:
             self._last_browser_frame_time = 0.0
             logger.info("[*] Browser camera capture ended; DirectShow hardware camera active.")
 
+        elif action == "send_audio_frame":
+            audio_b64 = data.get("audio_data", "")
+            if audio_b64 and self.udp_client and not self.is_audio_muted:
+                try:
+                    pcm_bytes = base64.b64decode(audio_b64)
+                    frame_bytes = 1920  # 960 mono int16 samples (20 ms @ 48 kHz)
+                    for offset in range(0, len(pcm_bytes) - frame_bytes + 1, frame_bytes):
+                        mulaw_data = AudioCodec.pcm_to_mulaw(pcm_bytes[offset:offset + frame_bytes])
+                        self.udp_client.send_media(STREAM_TYPE_AUDIO, mulaw_data)
+                except Exception as e:
+                    logger.debug(f"[!] Browser audio decode/send error: {e}")
+
         elif action == "host_kick":
             target = data.get("target_user_id")
             target_numeric = data.get("target_numeric_id")
@@ -593,9 +641,16 @@ class LocalMediaAgent:
                     logger.debug(f"[!] Video send error: {e}")
 
     def _on_udp_audio_received(self, header: dict, payload: bytes) -> None:
-        """Incoming UDP audio: decompress and push to jitter buffer."""
+        """Incoming UDP audio: decompress and push to jitter buffer or browser audio."""
         pcm_bytes = AudioCodec.mulaw_to_pcm(payload)
-        self.jitter_buffer.push(header["sequence_number"], pcm_bytes)
+        if self.headless and hasattr(self.bridge, "send_remote_audio"):
+            if self._running and self._loop and not self._loop.is_closed():
+                asyncio.run_coroutine_threadsafe(
+                    self.bridge.send_remote_audio(header["sender_id"], pcm_bytes),
+                    self._loop,
+                )
+        elif self.jitter_buffer is not None:
+            self.jitter_buffer.push(header["sequence_number"], pcm_bytes)
 
     def _on_udp_video_received(self, header: dict, payload: bytes) -> None:
         """Incoming UDP video fragment: feed assembler -> stream completed JPEG to browser."""
